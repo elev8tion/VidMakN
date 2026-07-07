@@ -70,6 +70,8 @@ export interface TryOnInput {
   category?: 'tops' | 'bottoms';
   /** Text description of the garment — used by providers that want it (IDM-VTON). */
   clothDescription?: string;
+  /** How the garment is photographed: worn by a person (`model`) or product shot (`flat-lay`). FASHN only. */
+  clothPhotoType?: 'auto' | 'model' | 'flat-lay';
 }
 
 export interface TryOnResult {

@@ -34,7 +34,7 @@ import path from 'path';
 
 import { updateJob } from './jobStore';
 import { SHOTS } from './data/shots';
-import { ALL_ITEMS, type OutfitItem } from './data/outfits';
+import { ALL_ITEMS } from './data/outfits';
 import type { GeneratePayload, Shot } from './types';
 import { getImageProvider, getTryOnProvider, getVideoProvider } from './providers';
 import { downloadFile } from './providers/http';
@@ -63,9 +63,14 @@ export async function runPipeline(jobId: string, payload: GeneratePayload): Prom
 
     // Try-on needs the body visible in the scene image. Many shot keyword
     // sets bias toward tight portrait crops, and negative_prompt is
-    // unavailable in img2img mode — so when garments are selected, steer
-    // framing through the positive prompt instead.
-    const wantsFullBody = Boolean(payload.outfitItemIds?.tops || payload.outfitItemIds?.bottoms);
+    // unavailable in img2img mode — so when an outfit will be applied,
+    // steer framing through the positive prompt instead.
+    const outfitMode = payload.outfitMode ?? 'catalog';
+    const wantsFullBody =
+      outfitMode === 'photo'
+        ? Boolean(payload.outfitPhotoUrl)
+        : outfitMode === 'catalog' &&
+          Boolean(payload.outfitItemIds?.tops || payload.outfitItemIds?.bottoms);
     const scenePrompt = buildScenePrompt(
       shot,
       shotStyle,
@@ -87,9 +92,9 @@ export async function runPipeline(jobId: string, payload: GeneratePayload): Prom
     // can't honor them — the generative prompt can). Any failure falls
     // through to the generative path.
     let sceneSourceUrl: string | null = null;
-    const wantsUnswappableItems = Boolean(
-      payload.outfitItemIds?.shoes || payload.outfitItemIds?.hats
-    );
+    const wantsUnswappableItems =
+      outfitMode === 'catalog' &&
+      Boolean(payload.outfitItemIds?.shoes || payload.outfitItemIds?.hats);
     if (
       shot &&
       !wantsUnswappableItems &&
@@ -120,7 +125,7 @@ export async function runPipeline(jobId: string, payload: GeneratePayload): Prom
     // The outfit description is already in the scene prompt (a good prior);
     // try-on makes the garments pixel-exact. Non-fatal: on failure the
     // text-described scene continues through the pipeline unchanged.
-    const dressedSceneUrl = await tryOnOutfit(jobId, sceneImage.url, payload.outfitItemIds);
+    const dressedSceneUrl = await tryOnOutfit(jobId, sceneImage.url, payload);
 
     // Bring the audio local once — both branches need it.
     const audioPath = path.join(workDir, 'audio.mp3');
@@ -197,48 +202,81 @@ async function faceSwapIntoSceneRef(
 
 // ── Step 1b: virtual try-on ─────────────────────────────────────────────────
 
+interface TryOnCall {
+  clothImage: string;
+  category: 'tops' | 'bottoms';
+  clothPhotoType?: 'auto' | 'model' | 'flat-lay';
+  clothDescription?: string;
+}
+
+/** Resolve the payload's outfit choice into a list of try-on calls. */
+function buildTryOnCalls(payload: GeneratePayload): TryOnCall[] {
+  const mode = payload.outfitMode ?? 'catalog';
+  if (mode === 'none') return [];
+
+  if (mode === 'photo') {
+    if (!payload.outfitPhotoUrl) return [];
+    // A full-body outfit photo carries both garments — transfer top then
+    // bottom from the same reference (try-on applies one slot per call).
+    return (['tops', 'bottoms'] as const).map((category) => ({
+      clothImage: payload.outfitPhotoUrl!,
+      category,
+      clothPhotoType: 'model' as const,
+    }));
+  }
+
+  return (['tops', 'bottoms'] as const)
+    .map((cat): TryOnCall | undefined => {
+      const id = payload.outfitItemIds?.[cat];
+      const item = id ? ALL_ITEMS.find((i) => i.category === cat && i.id === id) : undefined;
+      return item
+        ? { clothImage: item.imageUrl, category: cat, clothDescription: item.description }
+        : undefined;
+    })
+    .filter((c): c is TryOnCall => Boolean(c));
+}
+
 /**
- * Dress the scene image with the user's selected catalog garments via Kling
- * virtual try-on. Only tops/bottoms are supported by the API (upper/lower/
- * dress) — shoes and hats stay in the scene prompt as text. Chains one call
- * per garment; the result is mirrored to our storage and becomes the new
- * preview image. Any failure falls back to the original scene image.
+ * Dress the scene image via virtual try-on — catalog garments or an uploaded
+ * outfit photo, per payload.outfitMode. Only tops/bottoms are supported by
+ * try-on APIs — shoes and hats stay in the scene prompt as text. Each garment
+ * call fails independently (a failed bottom keeps a successful top); the
+ * result is mirrored to our storage and becomes the new preview image. If
+ * nothing applies, the original scene image continues unchanged.
  */
 async function tryOnOutfit(
   jobId: string,
   sceneImageUrl: string,
-  outfitItemIds?: Record<string, string>
+  payload: GeneratePayload
 ): Promise<string> {
-  const garments = (['tops', 'bottoms'] as const)
-    .map((cat) => {
-      const id = outfitItemIds?.[cat];
-      return id ? ALL_ITEMS.find((i) => i.category === cat && i.id === id) : undefined;
-    })
-    .filter((i): i is OutfitItem => Boolean(i));
-
-  if (garments.length === 0) return sceneImageUrl;
+  const calls = buildTryOnCalls(payload);
+  if (calls.length === 0) return sceneImageUrl;
 
   await updateJob(jobId, { pipeline_step: 'outfit_tryon', progress: 32 });
 
-  try {
-    const tryOnProvider = getTryOnProvider();
-    let current = sceneImageUrl;
-    for (const garment of garments) {
-      const { imageUrl } = await tryOnProvider.tryOn({
-        humanImage: current,
-        clothImage: garment.imageUrl,
-        category: garment.category === 'tops' ? 'tops' : 'bottoms',
-        clothDescription: garment.description,
-      });
-      current = imageUrl;
-    }
+  const tryOnProvider = getTryOnProvider();
+  let current = sceneImageUrl;
+  let applied = 0;
 
-    // Mirror into our storage — Kling result URLs are ephemeral.
+  for (const call of calls) {
+    try {
+      const { imageUrl } = await tryOnProvider.tryOn({ humanImage: current, ...call });
+      current = imageUrl;
+      applied++;
+    } catch (err: any) {
+      console.warn(`[tryon:${jobId}] ${call.category} failed, skipping:`, err.message);
+    }
+  }
+
+  if (applied === 0) return sceneImageUrl;
+
+  try {
+    // Mirror into our storage — provider result URLs are ephemeral.
     const dressed = await mirrorUrl(current, `scene_dressed_${jobId}.png`, 'image/png');
     await updateJob(jobId, { preview_image_url: dressed.url });
     return dressed.url;
   } catch (err: any) {
-    console.warn(`[tryon:${jobId}] try-on failed, continuing with prompt-described outfit:`, err.message);
+    console.warn(`[tryon:${jobId}] mirror failed, continuing with original scene:`, err.message);
     return sceneImageUrl;
   }
 }

@@ -34,6 +34,14 @@ export interface GeneratePayload {
   customOutfitDescription?: string;
   outfitTier?: string;
   outfitItemIds?: Record<string, string>;
+  /**
+   * none    — leave the scene's outfit alone (no try-on)
+   * catalog — apply selected catalog garments (default)
+   * photo   — transfer the outfit from an uploaded full-body photo
+   */
+  outfitMode?: 'none' | 'catalog' | 'photo';
+  /** Full-body photo of a person wearing the outfit to transfer (outfitMode=photo). */
+  outfitPhotoUrl?: string;
 }
 
 export interface ClipStatusResponse {

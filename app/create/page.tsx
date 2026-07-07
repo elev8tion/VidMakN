@@ -60,6 +60,8 @@ function CreatePageInner() {
   const [sceneQuery, setSceneQuery] = useState('');
   const [outfit, setOutfit] = useState<OutfitSelection>({});
   const [outfitTab, setOutfitTab] = useState<'tops' | 'bottoms' | 'shoes' | 'hats'>('tops');
+  const [outfitMode, setOutfitMode] = useState<'none' | 'catalog' | 'photo'>('catalog');
+  const [outfitPhotoFile, setOutfitPhotoFile] = useState<File | null>(null);
   const [lyricsConfig, setLyricsConfig] = useState(DEFAULT_LYRICS_CONFIG);
   const [includeLyrics, setIncludeLyrics] = useState(false);
   const [creativePrompt, setCreativePrompt] = useState('');
@@ -84,6 +86,7 @@ function CreatePageInner() {
         const d = JSON.parse(saved);
         if (d.selectedScene) setSelectedScene(d.selectedScene);
         if (d.outfit) setOutfit(d.outfit);
+        if (d.outfitMode) setOutfitMode(d.outfitMode);
         if (d.lyricsConfig) setLyricsConfig(d.lyricsConfig);
         if (LYRICS_ENABLED && d.includeLyrics !== undefined) setIncludeLyrics(d.includeLyrics);
         if (d.creativePrompt) setCreativePrompt(d.creativePrompt);
@@ -93,9 +96,9 @@ function CreatePageInner() {
 
   useEffect(() => {
     try {
-      sessionStorage.setItem('ve_draft', JSON.stringify({ selectedScene, outfit, lyricsConfig, includeLyrics, creativePrompt }));
+      sessionStorage.setItem('ve_draft', JSON.stringify({ selectedScene, outfit, outfitMode, lyricsConfig, includeLyrics, creativePrompt }));
     } catch {}
-  }, [selectedScene, outfit, lyricsConfig, includeLyrics, creativePrompt]);
+  }, [selectedScene, outfit, outfitMode, lyricsConfig, includeLyrics, creativePrompt]);
 
   // Photo upload
   const handlePhotoDrop = useCallback((e: React.DragEvent) => {
@@ -108,6 +111,15 @@ function CreatePageInner() {
     if (!e.target.files) return;
     const files = Array.from(e.target.files).filter(f => f.type.startsWith('image/'));
     setPhotoFiles(prev => [...prev, ...files].slice(0, 5));
+  };
+
+  const uploadFile = async (file: File): Promise<string> => {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await fetch('/api/upload', { method: 'POST', body: form });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Upload failed');
+    return data.url;
   };
 
   const uploadPhotos = async (): Promise<string[]> => {
@@ -177,15 +189,16 @@ function CreatePageInner() {
 
     try {
       setUploading(true);
-      const [uploadedPhotos, uploadedAudio] = await Promise.all([
+      const [uploadedPhotos, uploadedAudio, uploadedOutfitPhoto] = await Promise.all([
         uploadPhotos(),
         audioMode === 'youtube' ? handleYouTubeAudio() : uploadAudio(),
+        outfitMode === 'photo' && outfitPhotoFile ? uploadFile(outfitPhotoFile) : Promise.resolve(undefined),
       ]);
       setPhotoUrls(uploadedPhotos);
       setAudioUrl(uploadedAudio);
       setUploading(false);
 
-      const outfitDesc = buildOutfitDescription(outfit);
+      const outfitDesc = outfitMode === 'catalog' ? buildOutfitDescription(outfit) : '';
       const res = await fetch('/api/clips/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -200,7 +213,9 @@ function CreatePageInner() {
           lyricsDifference: lyricsConfig.difference,
           creativePrompt: creativePrompt || undefined,
           customOutfitDescription: outfitDesc || undefined,
-          outfitItemIds: Object.keys(outfit).length ? outfit : undefined,
+          outfitItemIds: outfitMode === 'catalog' && Object.keys(outfit).length ? outfit : undefined,
+          outfitMode,
+          outfitPhotoUrl: uploadedOutfitPhoto,
         }),
       });
       const data = await res.json();
@@ -219,7 +234,7 @@ function CreatePageInner() {
     photos: photoFiles.length > 0,
     audio: audioMode === 'youtube' ? youtubeUrl.length > 0 : audioFile !== null,
     scene: selectedScene.length > 0,
-    outfit: true,
+    outfit: outfitMode !== 'photo' || outfitPhotoFile !== null,
     lyrics: true,
     generate: true,
   };
@@ -377,6 +392,45 @@ function CreatePageInner() {
                 <h2 className="text-xl font-bold mb-1">Choose your outfit</h2>
                 <p className="text-sm text-gray-500 mb-4">Optional — skip to use whatever looks good with your scene.</p>
 
+                {/* Outfit mode */}
+                <div className="flex gap-1 mb-5 bg-gray-100 rounded-full p-1 w-fit">
+                  {([
+                    { id: 'none', label: 'No change' },
+                    { id: 'catalog', label: 'Catalog' },
+                    { id: 'photo', label: 'From photo' },
+                  ] as const).map(m => (
+                    <button key={m.id} onClick={() => setOutfitMode(m.id)} className={`px-4 py-1.5 rounded-full text-xs font-medium transition-colors ${outfitMode === m.id ? 'bg-gray-900 text-white' : 'text-gray-600 hover:text-gray-900'}`}>
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                {outfitMode === 'none' && (
+                  <p className="text-sm text-gray-400">The scene keeps its original outfit — no try-on is applied.</p>
+                )}
+
+                {outfitMode === 'photo' && (
+                  <div>
+                    <p className="text-sm text-gray-500 mb-3">Upload a full-body photo of someone wearing the outfit you want. The top and bottom are transferred onto you.</p>
+                    <label className="block border-2 border-dashed border-gray-200 rounded-2xl p-6 text-center cursor-pointer hover:border-gray-400 transition-colors">
+                      <input type="file" accept="image/*" className="hidden" onChange={e => setOutfitPhotoFile(e.target.files?.[0] ?? null)} />
+                      {outfitPhotoFile ? (
+                        <div className="flex flex-col items-center gap-2">
+                          <img src={URL.createObjectURL(outfitPhotoFile)} alt="Outfit reference" className="max-h-56 rounded-xl object-contain" />
+                          <span className="text-xs text-gray-500">{outfitPhotoFile.name} — click to replace</span>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-center gap-2 text-gray-400">
+                          <Shirt size={24} />
+                          <span className="text-sm">Click to upload an outfit photo</span>
+                          <span className="text-xs">Full body, outfit clearly visible</span>
+                        </div>
+                      )}
+                    </label>
+                  </div>
+                )}
+
+                {outfitMode === 'catalog' && (<>
                 {/* Presets */}
                 <div className="flex gap-2 mb-4">
                   {OUTFIT_PRESETS.map(p => (
@@ -406,6 +460,7 @@ function CreatePageInner() {
                     </button>
                   ))}
                 </div>
+                </>)}
               </div>
             )}
 

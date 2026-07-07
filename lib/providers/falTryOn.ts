@@ -44,6 +44,7 @@ export class FashnTryOnProvider implements TryOnProvider {
         model_image: await toFalMedia(input.humanImage),
         garment_image: await toFalMedia(input.clothImage),
         category: input.category ?? 'auto',
+        garment_photo_type: input.clothPhotoType ?? 'auto',
         mode: process.env.FAL_TRYON_MODE || 'balanced', // performance | balanced | quality
         output_format: 'png',
       }),
