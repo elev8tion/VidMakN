@@ -58,3 +58,25 @@ export interface VideoGenProvider {
   readonly name: string;
   generateVideo(input: VideoGenInput): Promise<VideoGenResult>;
 }
+
+// ── Virtual try-on ──────────────────────────────────────────────────────────
+
+export interface TryOnInput {
+  /** Person image — URL, local /api/uploads path, or base64. */
+  humanImage: string;
+  /** Garment image (product / white background) — same accepted forms. */
+  clothImage: string;
+  /** Garment slot — providers that support it (FASHN) get better results than auto-detect. */
+  category?: 'tops' | 'bottoms';
+  /** Text description of the garment — used by providers that want it (IDM-VTON). */
+  clothDescription?: string;
+}
+
+export interface TryOnResult {
+  imageUrl: string;
+}
+
+export interface TryOnProvider {
+  readonly name: string;
+  tryOn(input: TryOnInput): Promise<TryOnResult>;
+}

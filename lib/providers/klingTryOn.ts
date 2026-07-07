@@ -11,6 +11,7 @@
  * task when both are selected.
  */
 
+import type { TryOnInput, TryOnProvider, TryOnResult } from './types';
 import { klingSubmit, klingPoll, toKlingMedia } from './klingCore';
 
 const TRYON_PATH = '/v1/images/kolors-virtual-try-on';
@@ -20,6 +21,14 @@ export interface TryOnRequest {
   humanImage: string;
   /** Garment image (product / white background). */
   clothImage: string;
+}
+
+export class KlingTryOnProvider implements TryOnProvider {
+  readonly name = 'kling';
+
+  async tryOn(input: TryOnInput): Promise<TryOnResult> {
+    return applyTryOn({ humanImage: input.humanImage, clothImage: input.clothImage });
+  }
 }
 
 export async function applyTryOn({ humanImage, clothImage }: TryOnRequest): Promise<{ imageUrl: string }> {

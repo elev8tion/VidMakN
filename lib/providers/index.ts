@@ -1,15 +1,18 @@
 /**
  * Provider factory — selected via env vars.
  *
- *   IMAGE_PROVIDER=fal | kling | eachlab   (default: fal)
- *   VIDEO_PROVIDER=kling | eachlab         (default: kling)
+ *   IMAGE_PROVIDER=fal | kling | eachlab           (default: fal)
+ *   VIDEO_PROVIDER=kling | eachlab                 (default: kling)
+ *   TRYON_PROVIDER=fashn | kling | idm-vton        (default: fashn)
  */
 
-import type { ImageGenProvider, VideoGenProvider } from './types';
+import type { ImageGenProvider, TryOnProvider, VideoGenProvider } from './types';
 import { FalImageProvider } from './falImage';
+import { FashnTryOnProvider } from './falTryOn';
 import { KlingVideoProvider } from './klingVideo';
 import { KlingImageProvider } from './klingImage';
-import { EachlabImageProvider, EachlabVideoProvider } from './eachlab';
+import { KlingTryOnProvider } from './klingTryOn';
+import { EachlabImageProvider, EachlabVideoProvider, IdmVtonTryOnProvider } from './eachlab';
 
 export function getImageProvider(): ImageGenProvider {
   switch (process.env.IMAGE_PROVIDER) {
@@ -43,4 +46,28 @@ export function getVideoProvider(): VideoGenProvider {
   }
 }
 
-export type { ImageGenProvider, VideoGenProvider, ImageGenInput, VideoGenInput } from './types';
+export function getTryOnProvider(): TryOnProvider {
+  switch (process.env.TRYON_PROVIDER) {
+    case 'kling':
+      return new KlingTryOnProvider();
+    case 'idm-vton':
+      return new IdmVtonTryOnProvider();
+    case 'fashn':
+    case undefined:
+    case '':
+      return new FashnTryOnProvider();
+    default:
+      throw new Error(
+        `Unknown TRYON_PROVIDER "${process.env.TRYON_PROVIDER}". Use: fashn | kling | idm-vton`
+      );
+  }
+}
+
+export type {
+  ImageGenProvider,
+  VideoGenProvider,
+  TryOnProvider,
+  ImageGenInput,
+  VideoGenInput,
+  TryOnInput,
+} from './types';

@@ -18,6 +18,7 @@
 import type {
   ImageGenInput, ImageGenProvider, ImageGenResult,
   VideoGenInput, VideoGenProvider, VideoGenResult,
+  TryOnInput, TryOnProvider, TryOnResult,
   AspectRatio,
 } from './types';
 import { pollUntil } from './http';
@@ -120,6 +121,27 @@ export async function swapFace(opts: {
   const imageUrl = extractUrl(result?.output ?? result);
   if (!imageUrl) throw new Error('EachLab face swap returned no image URL');
   return { imageUrl };
+}
+
+// ── Try-on role (IDM-VTON) ──────────────────────────────────────────────────
+
+/**
+ * IDM-VTON garment try-on (~$0.04/run, 1024x768). Budget alternative to
+ * FASHN — older model, lower resolution, weaker on logo/pattern fidelity.
+ */
+export class IdmVtonTryOnProvider implements TryOnProvider {
+  readonly name = 'idm-vton';
+
+  async tryOn(input: TryOnInput): Promise<TryOnResult> {
+    const result = await predict(process.env.EACHLAB_TRYON_MODEL || 'idm-vton', {
+      human_img: await toEachlabMedia(input.humanImage),
+      garm_img: await toEachlabMedia(input.clothImage),
+      garment_des: input.clothDescription || 'garment',
+    });
+    const imageUrl = extractUrl(result?.output ?? result);
+    if (!imageUrl) throw new Error('IDM-VTON returned no image URL');
+    return { imageUrl };
+  }
 }
 
 // ── Image role ──────────────────────────────────────────────────────────────

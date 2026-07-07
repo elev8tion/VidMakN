@@ -36,11 +36,10 @@ import { updateJob } from './jobStore';
 import { SHOTS } from './data/shots';
 import { ALL_ITEMS, type OutfitItem } from './data/outfits';
 import type { GeneratePayload, Shot } from './types';
-import { getImageProvider, getVideoProvider } from './providers';
+import { getImageProvider, getTryOnProvider, getVideoProvider } from './providers';
 import { downloadFile } from './providers/http';
 import { uploadBuffer, mirrorUrl, readStoredFile } from './providers/storage';
 import { generateAvatarVideo } from './providers/klingAvatar';
-import { applyTryOn } from './providers/klingTryOn';
 import { swapFace } from './providers/eachlab';
 import { getSceneRefUrl } from './data/shots';
 
@@ -222,11 +221,14 @@ async function tryOnOutfit(
   await updateJob(jobId, { pipeline_step: 'outfit_tryon', progress: 32 });
 
   try {
+    const tryOnProvider = getTryOnProvider();
     let current = sceneImageUrl;
     for (const garment of garments) {
-      const { imageUrl } = await applyTryOn({
+      const { imageUrl } = await tryOnProvider.tryOn({
         humanImage: current,
         clothImage: garment.imageUrl,
+        category: garment.category === 'tops' ? 'tops' : 'bottoms',
+        clothDescription: garment.description,
       });
       current = imageUrl;
     }
