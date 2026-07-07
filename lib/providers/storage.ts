@@ -8,7 +8,7 @@
  */
 
 import { randomUUID } from 'crypto';
-import { mkdir, readFile, writeFile } from 'fs/promises';
+import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'fs/promises';
 import { join } from 'path';
 
 const UPLOADS_DIR = join(process.cwd(), '.uploads');
@@ -59,6 +59,33 @@ export async function readStoredFile(
     return { buffer, meta: JSON.parse(metaRaw) };
   } catch {
     return null;
+  }
+}
+
+/** Best-effort cleanup of uploads older than maxAgeMs (by sidecar mtime). */
+export async function pruneUploads(maxAgeMs: number): Promise<number> {
+  try {
+    await ensureDir();
+    const files = await readdir(UPLOADS_DIR);
+    const now = Date.now();
+    let removed = 0;
+    for (const f of files) {
+      if (!f.endsWith('.json')) continue;
+      const id = f.slice(0, -5);
+      const jsonPath = join(UPLOADS_DIR, f);
+      const binPath = join(UPLOADS_DIR, `${id}.bin`);
+      try {
+        const { mtimeMs } = await stat(jsonPath);
+        if (now - mtimeMs > maxAgeMs) {
+          await unlink(jsonPath);
+          await unlink(binPath).catch(() => {});
+          removed++;
+        }
+      } catch {}
+    }
+    return removed;
+  } catch {
+    return 0;
   }
 }
 

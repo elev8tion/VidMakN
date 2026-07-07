@@ -1,7 +1,6 @@
 # VidMakN — System Architecture & Engineering Reference
 
-> Auto-generated architectural map. Grounded in the code as of the single
-> `Initial commit` + uncommitted working changes (Kling migration).
+> Architectural map grounded in the code as of 2026-07.
 > Read this before refactoring anything in `lib/` or `app/api/`.
 
 ---
@@ -17,6 +16,8 @@ a scene, and gets back a vertical, lip-synced performance clip.
 | Language | TypeScript, `strict: true`, `@/*` path alias → repo root |
 | Styling | Tailwind 3.4 + Framer Motion 11 |
 | Image gen | **Kling** (default) · fal.ai FLUX · EachLab — all behind one interface |
+| Scene image | **EachLab face-swap** into authored scene ref (preferred) · generative fallback via image provider |
+| Try-on | **FASHN** (default) · Kling Kolors · IDM-VTON — behind `TryOnProvider` |
 | Video gen | **Kling** (default) · EachLab — behind one interface |
 | Lip-sync | **Kling Avatar** (default, collapses video+lip-sync into one call) · LatentSync (local Python) · ffmpeg (merge-only) |
 | Storage | Local disk (`.uploads/`) — swappable adapter |
@@ -39,18 +40,19 @@ code changes.** Lip-sync is *partially* abstracted (see Technical Debt #3).
 │  PRESENTATION  (app/*.tsx — all client components)                       │
 │   /            homepage  (hero, before/after, popular scenes, FAQ)       │
 │   /shots       scene browser (search + tag filter)                       │
-│   /create      6-step wizard: photos→audio→scene→outfit→lyrics→generate  │
-│                polls /api/clips/[id] every 5s (≤15 min)                  │
+│   /create      wizard: photos→audio→scene→outfit→[lyrics]→generate       │
+│                creative prompt on Scene step; lyrics hidden by default   │
+│                polls /api/clips/[id] every 5s (≤15 min, retries errors)  │
 │   components/  FloatingNav, PhonePreview, CreditsBadge, BeforeAfter…     │
 └───────────────┬─────────────────────────────────────────────────────────┘
                 │ FormData / fetch (browser → Next.js route handlers)
 ┌───────────────▼─────────────────────────────────────────────────────────┐
 │  HTTP API  (app/api/*/route.ts — thin handlers)                          │
 │   POST /api/upload            → storage.uploadBuffer                      │
-│   POST /api/audio/youtube     → proxies GENERATION_API_BASE (half-wired)  │
-│   POST /api/convert-heic      → proxies GENERATION_API_BASE OR raw store  │
+│   POST /api/audio/youtube     → yt-dlp (local) OR proxy GENERATION_API_BASE │
+│   POST /api/convert-heic      → sips HEIC→JPEG OR proxy GENERATION_API_BASE│
 │   GET  /api/uploads/[id]      → storage.readStoredFile  (read-back URL)   │
-│   POST /api/clips/generate    → createJob + runPipeline (fire-and-forget) │
+│   POST /api/clips/generate    → maybePruneStorage + createJob + runPipeline│
 │   GET  /api/clips/[id]        → jobStore.getJob                           │
 │   GET  /api/account/credits   → Kling /account/costs proxy                │
 └───────────────┬─────────────────────────────────────────────────────────┘
@@ -58,9 +60,9 @@ code changes.** Lip-sync is *partially* abstracted (see Technical Debt #3).
 ┌───────────────▼─────────────────────────────────────────────────────────┐
 │  PIPELINE ORCHESTRATION  (lib/pipeline.ts)                               │
 │   runPipeline(jobId, payload):  async, fire-and-forget after 202 return   │
-│     1. resolve scene → build scenePrompt + motionPrompt                  │
-│     2. getImageProvider().generateImage(...) → mirrorUrl into storage    │
-│     3. materialize audio to temp dir                                     │
+│     1. scene image: EachLab face-swap into scene ref OR generative img   │
+│     1b. getTryOnProvider().tryOn(...) per garment (non-fatal)          │
+│     2. materialize audio to temp dir                                     │
 │     4. BRANCH on LIPSYNC_PROVIDER + audio size:                          │
 │          A) kling + ≤5MB  → generateAvatarVideo (1 call) + ffmpeg remux  │
 │          B) else          → getVideoProvider().generateVideo, then       │
@@ -75,20 +77,24 @@ code changes.** Lip-sync is *partially* abstracted (see Technical Debt #3).
 │ lib/jobStore │ │ lib/providers    │  │ lib/providers/storage.ts         │
 │  .jobs/ JSON │ │                  │  │  .uploads/  ({id}.bin + .json)   │
 │ create/get/  │ │  types.ts        │  │  uploadBuffer/readStoredFile/    │
-│ update/delete│ │   Image/Video    │  │  mirrorUrl                       │
-│ /prune       │ │   GenProvider    │  └──────────────────────────────────┘
+│ update/delete│ │   Image/Video/   │  │  mirrorUrl/pruneUploads          │
+│ pruneJobs()  │ │   TryOnProvider  │  └──────────────────────────────────┘
 │              │ │  index.ts        │
-│              │ │   factory switch │  ┌──────────────────────────────────┐
-│              │ │   on env vars    │  │  HTTP UTILS                       │
-│              │ │  klingCore.ts    │  │ lib/providers/http.ts             │
-│              │ │   auth + submit  │  │  pollUntil, downloadFile, sleep   │
-│              │ │   (1303 retry) + │  └──────────────────────────────────┘
-│              │ │   poll + coerce  │  ┌──────────────────────────────────┐
-│              │ │  klingImage.ts   │  │  AVATAR (not behind interface)    │
-│              │ │  klingVideo.ts   │  │ klingAvatar.ts                   │
-│              │ │  falImage.ts     │  │  generateAvatarVideo()           │
-│              │ │  eachlab.ts      │  └──────────────────────────────────┘
-└──────────────┘ └──────────────────┘
+│              │ │   factory on     │  ┌──────────────────────────────────┐
+│              │ │   IMAGE/VIDEO/   │  │  HTTP UTILS                       │
+│              │ │   TRYON env vars │  │ lib/providers/http.ts             │
+│              │ │  klingCore.ts    │  │  pollUntil, downloadFile, sleep   │
+│              │ │  klingImage/Video│  └──────────────────────────────────┘
+│              │ │  klingTryOn.ts   │  ┌──────────────────────────────────┐
+│              │ │  falImage/TryOn  │  │  AVATAR (not behind interface)    │
+│              │ │  eachlab.ts      │  │ klingAvatar.ts                   │
+│              │ │   face-swap,     │  │  generateAvatarVideo()           │
+│              │ │   IDM-VTON       │  └──────────────────────────────────┘
+│              │ └──────────────────┘  ┌──────────────────────────────────┐
+│              │                       │  STORAGE CLEANUP                  │
+│              │                       │ lib/storageCleanup.ts            │
+│              │                       │  maybePruneStorage (hourly)      │
+└──────────────┘                       └──────────────────────────────────┘
         │
 ┌───────▼─────────────────────────────────────────────────────────────────┐
 │  DATA CATALOGS  (lib/data/*)  — static TS                                │
@@ -105,6 +111,8 @@ code changes.** Lip-sync is *partially* abstracted (see Technical Debt #3).
 │   Supabase CDN   scene/outfit thumbnails (read-only images)              │
 │   Local ffmpeg   remux + (legacy) ffmpeg-only lip-sync                    │
 │   Local Python   LatentSync v1.5 via miniforge/conda (optional)          │
+│   Local yt-dlp   YouTube audio extraction (first 60s)                     │
+│   macOS sips     HEIC → JPEG conversion                                   │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -128,7 +136,8 @@ code changes.** Lip-sync is *partially* abstracted (see Technical Debt #3).
   route a fresh module instance, so an in-memory `Map` can't be shared between
   the submit route and the poll route. **Disk is the shared truth.**
 - `id` is sanitized defensively in `jobPath` even though it's always a UUID.
-- `pruneJobs` exists but is **never called** (see Debt #6).
+- `pruneJobs` + `pruneUploads` run hourly via `maybePruneStorage()` on each
+  `/api/clips/generate` submit (7-day default TTL, env-overridable).
 
 ### `lib/providers/types.ts` — the contract surface
 - `ImageGenProvider` + `VideoGenProvider` interfaces — the seam the whole
@@ -171,19 +180,18 @@ code changes.** Lip-sync is *partially* abstracted (see Technical Debt #3).
   stable read-back path. Used because **Kling purges hosted URLs after ~30 days.**
 - Designed to be swapped for S3/R2/Vercel Blob by editing this one file.
 
-### `lib/providers/{falImage,eachlab}.ts` — alternate providers
+### `lib/providers/{falImage,falTryOn,eachlab}.ts` — alternate providers
 - fal uses the **sync** `fal.run` API (the queue endpoint 404s on results).
-- EachLab is an aggregator; `extractUrl` is **heuristic** across model output shapes.
+  `falMedia.toFalMedia()` inlines local `/api/uploads` paths for both FLUX and
+  FASHN — fal can't fetch localhost.
+- EachLab handles **scene-ref face swap** (`swapFace`) and **IDM-VTON** try-on;
+  `extractUrl` is **heuristic** across model output shapes.
 
 ### `lib/data/*` — static catalogs
-- `shots.ts` is the source of `motionPrompt`/`negativePrompt` that actually
-  drive generation quality.
-- `outfits.ts` (146 items + presets) exports `buildOutfitDescription()` — the
-  **only** thing that crosses into the backend is the joined *description text*
-  (`"Top: … . Bottom: … . Shoes: … . Hat: … ."`). The 146 curated item images in
-  Supabase are **UI thumbnails only**; they never reach any model. There is no
-  try-on / garment-image call in the current flow (Kling's `virtual-try-on`
-  endpoint is bundled in `kling-api-docs/` but unused). See §5.4 and Debt #1b.
+- `shots.ts` is the source of `motionPrompt`/`negativePrompt` and scene-ref URLs.
+- `outfits.ts` (146 items + presets): catalog garment **images** reach try-on
+  via `outfitItemIds`; text descriptions also feed `buildScenePrompt()` for
+  shoes/hats and as a prior before try-on. See §5.4.
 
 ### `app/api/*` — route handlers (intentionally thin)
 - The submit route validates 3 required fields then **fire-and-forgets**
@@ -216,7 +224,8 @@ interface VideoGenProvider {
 ### 4.2 Client↔server contracts (`lib/types.ts`) — DO NOT BREAK
 - **`GeneratePayload`** (POST body to `/api/clips/generate`): `photoUrls[]`,
   `audioUrl`, `shotStyle`, lyrics config (5 fields), optional `creativePrompt`,
-  optional `customOutfitDescription`, optional `outfitTier`/`outfitItemIds`.
+  optional `customOutfitDescription`, `outfitMode` (`none`|`catalog`|`photo`),
+  optional `outfitItemIds`, optional `outfitPhotoUrl`.
 - **`ClipStatusResponse`** (GET from `/api/clips/[id]`): `status`, `pipeline_step`,
   `progress` (0–100), `queue_position` (always null today), `output_url`,
   `preview_image_url`, `error_message`.
@@ -225,6 +234,7 @@ interface VideoGenProvider {
 - `uploadBuffer(buf, filename, mime) → { id, url }` (url = `/api/uploads/{id}`)
 - `readStoredFile(id) → { buffer, meta } | null`
 - `mirrorUrl(srcUrl, filename, mime) → { id, url }`
+- `pruneUploads(maxAgeMs) → number` (best-effort TTL sweep)
 
 ### 4.4 Job record (`lib/jobStore.ts` `Job`)
 `id · status · pipeline_step · progress · output_url · preview_image_url ·
@@ -234,11 +244,11 @@ error_message · created_at · updated_at`. Persisted verbatim to disk.
 
 | Route | Purpose |
 |---|---|
-| `POST /api/upload` | multipart → `uploadBuffer` → `{ url }` |
-| `POST /api/audio/youtube` | proxy to `GENERATION_API_BASE` (else 501) |
-| `POST /api/convert-heic` | proxy to `GENERATION_API_BASE` OR raw store |
+| `POST /api/upload` | multipart → HEIC auto-convert → `uploadBuffer` → `{ url }` |
+| `POST /api/audio/youtube` | yt-dlp (first 60s) OR proxy `GENERATION_API_BASE` |
+| `POST /api/convert-heic` | sips HEIC→JPEG OR proxy `GENERATION_API_BASE` |
 | `GET /api/uploads/[id]` | read-back; immutable cache headers |
-| `POST /api/clips/generate` | validate → `createJob` → fire-and-forget `runPipeline` → `202 {id,status}` |
+| `POST /api/clips/generate` | `maybePruneStorage` → `createJob` → fire-and-forget `runPipeline` → `202` |
 | `GET /api/clips/[id]` | `ClipStatusResponse` |
 | `GET /api/account/credits` | Kling `/account/costs` → `{ packs[] }` |
 
@@ -259,7 +269,7 @@ Browser (/create)                        Server
   │ every 5s: GET /api/clips/{id}
   │ ──────────────────────────────────►  getJob → ClipStatusResponse
   │ ◄──────────────────────────────────  { status, pipeline_step, progress, output_url?, ... }
-  │  …repeat until status ∈ completed|preview|failed  (client hard-cap: 180 polls = 15 min)
+  │  …repeat until status ∈ completed|preview|failed  (≤180 polls; retries fetch errors)
 ```
 
 ### 5.2 Media coercion (why local dev works without a tunnel)
@@ -295,37 +305,34 @@ LIPSYNC_PROVIDER == 'kling'  AND  audio ≤ 5 MB?
 ```
 Both branches end with `uploadBuffer(finalVideo)` → `updateJob(completed, 100)`.
 
-### 5.4 Outfit flow (prompt-only — important caveat)
+### 5.4 Outfit flow (three modes)
 ```
-/create (step "outfit")
-  user picks item IDs → OutfitSelection { tops, bottoms, shoes, hats }   app/create/page.tsx:55,392
-  previews  = Supabase thumbnails via getOutfitThumbnailUrl()              UI-ONLY, never sent
+/create (step "outfit") — outfitMode: none | catalog | photo
+  none    → skip try-on; scene keeps its original outfit
+  catalog → outfitItemIds { tops, bottoms } + Supabase garment image URLs
+  photo   → outfitPhotoUrl (full-body reference); FASHN gets clothPhotoType=model
         │
         │ on Generate:
         ▼
-buildOutfitDescription(outfit)                                         lib/data/outfits.ts:213
-  → "Top: <desc>. Bottom: <desc>. Shoes: <desc>. Hat: <desc>."
-        │   (descriptions only — NO garment images)
-        │ carried as customOutfitDescription in GeneratePayload            lib/types.ts:34
-        ▼
-POST /api/clips/generate ──► runPipeline                               pipeline.ts:49
+buildOutfitDescription() → customOutfitDescription (text prior for scene prompt;
+  shoes/hats are text-only — try-on APIs only handle tops/bottoms)
         │
         ▼
-buildScenePrompt() appends: "Artist outfit: <description>"             pipeline.ts:249
+runPipeline step 1: scene image (face-swap OR generative)
         │
         ▼
-image provider only (Kling / fal)   ★ video + avatar steps NEVER see the outfit explicitly —
-                                      outfit continuity downstream is implicit (they derive from
-                                      the already-outfitted scene image).
+runPipeline step 1b: tryOnOutfit() — getTryOnProvider() chains per-garment calls
+  FASHN     → category + garment_photo_type (full photo-mode support)
+  Kling     → catalog: sequential top/bottom; photo: single combo call (v1-5 rules)
+  IDM-VTON  → garment_des from item description or per-slot photo labels
+  each call fails independently; dressed image mirrored to /api/uploads
+        │
+        ▼
+video/avatar steps derive outfit from the dressed scene image (implicit continuity)
 ```
-**Why this matters:** outfit fidelity is 100% prompt-imagination. Someone
-hand-curated 146 garment images (with meticulous descriptions like *"beige tan
-canvas five-panel cap with all-over GG monogram print in taupe"*), but only the
-words reach the model. The image that's supposedly being reproduced is never
-sent. Kling's `virtual-try-on` API ships in the bundled docs
-(`kling-api-docs/source/03-image/09-virtual-try-on.md`) and is the obvious
-consumer of those garment images — it is unwired. This is the same
-"designed-for-but-unwired" shape as the lyrics gap (Debt #1 / #1b).
+**Provider caveat:** `TRYON_PROVIDER=fashn` is required for full photo-mode fidelity
+(`clothPhotoType`, `category`). Kling and IDM-VTON honor catalog images but use
+different semantics for photo references (see `buildTryOnCalls` in `pipeline.ts`).
 
 ---
 
@@ -359,17 +366,9 @@ consumer of those garment images — it is unwired. This is the same
    `lyricsDifference` — `pipeline.ts` never reads them. The final video gets no
    burned-in lyrics. The `PhonePreview` shows a *sample* lyric, masking the gap.
    Either implement burning (ffmpeg drawtext) or remove the entire lyrics step.
-1b. **Outfit fidelity is prompt-only; curated garment images are unused.** The
-   outfit step ships 146 Supabase garment thumbnails, but only their text
-   descriptions travel to the backend (`buildOutfitDescription` →
-   `customOutfitDescription` → appended to the scene prompt). The garment images
-   themselves never reach any model, so a "GG Monogram Cap" is conveyed solely
-   by its worded description. Kling's `virtual-try-on` endpoint is bundled in
-   `kling-api-docs/source/03-image/09-virtual-try-on.md` and is the obvious
-   consumer — unwired. Same category as #1: a UI surface that promises more than
-   the pipeline delivers. Wire try-on (the `kling-v1-5` face-reference path is a
-   model for how a garment image could ride a second reference slot) or be
-   explicit in the UI that outfits are descriptive guidance, not literal.
+1b. **Shoes/hats are still prompt-only.** Try-on handles tops/bottoms (catalog
+   images or photo reference); shoes and hats remain text descriptions in the
+   scene prompt only. UI could be clearer about this limitation.
 2. **Homepage + UI still describe the old pipeline.** FAQ: *"face swap → scene
    generation → lip sync → compositing → audio merge."* `PipelineStep` enum
    still contains `face_swap` / `bg_composite`, and `PIPELINE_LABELS` in
@@ -388,19 +387,17 @@ consumer of those garment images — it is unwired. This is the same
 5. **`jsonwebtoken` (+ `@types/jsonwebtoken`) dependency is unused.** Leftover
    from when Kling JWT (AccessKey/SecretKey) auth was used; the code now uses a
    plain Bearer API key. Remove from `package.json`.
-6. **`pruneJobs` is defined but never called.** `.jobs/` and `.uploads/` grow
-   unbounded — uploads and final clips are never deleted. Needs a cron/periodic
-   sweep or TTL on read-back.
+6. **Storage pruning is best-effort, not guaranteed.** `maybePruneStorage()` runs
+   at most hourly on generate submits (not a cron). TTL defaults to 7 days;
+   in-flight jobs could theoretically outlive their upload refs if TTL is shortened.
 7. **Easy-Wav2Lip tooling is orphaned.** `tools/lipsync.py` + `setup_lipsync.sh`
    + `tools/Easy-Wav2Lip/` are a *second* lip-sync engine never referenced by any
    TS file (only `latentsync.py` is wired). Either wire it as a provider or delete.
-8. **`/api/audio/youtube` and `/api/convert-heic` return `501 "Backend not
-   configured"` unless `GENERATION_API_BASE`/`GENERATION_SESSION_TOKEN` are set.**
-   Half-wired proxy to an external backend that isn't part of this repo's
-   documented stack. Either document the backend or remove.
-9. **`outfitTier` / `outfitItemIds`** are in `GeneratePayload` but unused — the
-   pipeline consumes outfits *only* via `customOutfitDescription` text (see §5.4
-   and Debt #1b for the broader prompt-only-fidelity issue).
+8. **`GENERATION_API_BASE` proxy path is optional.** Local yt-dlp + sips cover
+   YouTube audio and HEIC without the external backend; the proxy remains for
+   deployments that offload those to a remote generation service.
+9. **Photo-mode try-on degrades when `TRYON_PROVIDER≠fashn`.** Kling uses a
+   single combo call; IDM-VTON lacks `clothPhotoType`. Document or gate in UI.
 10. **`glowColor` dead logic** in `/create`: `activeScene ? '#6366f1' : '#6366f1'`
     — both branches identical.
 11. **`queue_position`** is always `null` — declared in the contract and rendered
@@ -416,8 +413,9 @@ consumer of those garment images — it is unwired. This is the same
 14. **`canUseKlingAvatar` only checks the 5 MB size cap**, not the 2–300 s
     duration requirement mentioned in the Kling avatar docs/comments. An
     out-of-range duration will be submitted and fail at Kling.
-15. **Client polling has no backoff** — flat 5 s `setTimeout` recursion; the
-    15-min client cap is independent of the 30-min server/`klingPoll` timeout.
+15. **Client polling has no exponential backoff** — flat 5 s retry on fetch errors
+    (up to 5 consecutive failures); the 15-min client cap is independent of the
+    30-min server/`klingPoll` timeout.
 16. **Hardcoded ffmpeg default** `/opt/homebrew/bin/ffmpeg` (macOS/Homebrew).
     `FFMPEG_PATH` env override exists but the default is environment-coupled.
 17. **Duplicated `/api/uploads/{id}` detection regex** appears in `pipeline.ts`
@@ -500,4 +498,5 @@ lives in **`lib/providers/` (interfaces + factory) + `lib/pipeline.ts`
 (branching orchestrator) + `lib/jobStore.ts` (disk truth)**. Keep those seams
 intact, fix the **lyrics-never-applied** functional gap and the **stale
 `face_swap`/`bg_composite` naming** first, then promote lip-sync behind a
-`LipSyncProvider` interface so the provider-agnostic promise becomes complete.
+`LipSyncProvider` interface. Try-on and scene-ref face swap are wired; shoes/hats
+and lyrics remain the main UI-vs-pipeline gaps.

@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { convertHeicToJpeg, isHeic } from '@/lib/heic';
 import { uploadBuffer } from '@/lib/providers/storage';
 
-// HEIC conversion: if the generation backend supports it, proxy there.
-// Otherwise fall back to uploading the raw file and letting the backend handle it.
 export async function POST(req: NextRequest) {
   const form = await req.formData();
   const file = form.get('file') as File | null;
@@ -11,7 +10,7 @@ export async function POST(req: NextRequest) {
   const sessionToken = process.env.GENERATION_SESSION_TOKEN;
   const apiBase = process.env.GENERATION_API_BASE;
 
-  // Option A: proxy to generation backend's HEIC converter
+  // Prefer remote generation backend when configured.
   if (sessionToken && apiBase) {
     const proxyForm = new FormData();
     proxyForm.append('file', file);
@@ -24,8 +23,19 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(data, { status: res.status });
   }
 
-  // Option B: store the raw HEIC locally and return the URL — backend may convert on its own
-  const bytes = await file.arrayBuffer();
-  const stored = await uploadBuffer(Buffer.from(bytes), file.name, file.type);
-  return NextResponse.json({ url: `${req.nextUrl.origin}${stored.url}` });
+  if (!isHeic(file.name, file.type)) {
+    const bytes = await file.arrayBuffer();
+    const stored = await uploadBuffer(Buffer.from(bytes), file.name, file.type || 'image/jpeg');
+    return NextResponse.json({ url: `${req.nextUrl.origin}${stored.url}` });
+  }
+
+  try {
+    const bytes = await file.arrayBuffer();
+    const converted = await convertHeicToJpeg(Buffer.from(bytes), file.name);
+    const stored = await uploadBuffer(converted.buffer, converted.filename, converted.mimetype);
+    return NextResponse.json({ url: `${req.nextUrl.origin}${stored.url}` });
+  } catch (e: unknown) {
+    const message = e instanceof Error ? e.message : 'HEIC conversion failed';
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
 }

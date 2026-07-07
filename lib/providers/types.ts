@@ -70,7 +70,7 @@ export interface TryOnInput {
   category?: 'tops' | 'bottoms';
   /** Text description of the garment — used by providers that want it (IDM-VTON). */
   clothDescription?: string;
-  /** How the garment is photographed: worn by a person (`model`) or product shot (`flat-lay`). FASHN only. */
+  /** How the garment is photographed: worn by a person (`model`) or product shot (`flat-lay`). Used by FASHN; ignored by Kling (combo-image rules handled in pipeline). */
   clothPhotoType?: 'auto' | 'model' | 'flat-lay';
 }
 

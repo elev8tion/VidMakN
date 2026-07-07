@@ -17,6 +17,7 @@
  */
 
 import type { ImageGenInput, ImageGenProvider, ImageGenResult, AspectRatio } from './types';
+import { toFalMedia } from './falMedia';
 
 const SYNC_BASE = 'https://fal.run';
 const AUTH = `Key ${process.env.FAL_KEY}`;
@@ -56,7 +57,7 @@ export class FalImageProvider implements ImageGenProvider {
 
     if (hasRefs && input.referenceImageUrls) {
       // image-to-image takes the first reference; later refs ignored by FLUX.
-      body.image_url = input.referenceImageUrls[0];
+      body.image_url = await toFalMedia(input.referenceImageUrls[0]);
       body.strength = 0.6; // balance reference fidelity vs prompt control
     }
 

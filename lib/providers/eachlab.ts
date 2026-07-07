@@ -133,10 +133,17 @@ export class IdmVtonTryOnProvider implements TryOnProvider {
   readonly name = 'idm-vton';
 
   async tryOn(input: TryOnInput): Promise<TryOnResult> {
+    const garmentDes =
+      input.clothDescription ||
+      (input.category === 'tops'
+        ? 'upper body garment'
+        : input.category === 'bottoms'
+          ? 'lower body garment'
+          : 'garment');
     const result = await predict(process.env.EACHLAB_TRYON_MODEL || 'idm-vton', {
       human_img: await toEachlabMedia(input.humanImage),
       garm_img: await toEachlabMedia(input.clothImage),
-      garment_des: input.clothDescription || 'garment',
+      garment_des: garmentDes,
     });
     const imageUrl = extractUrl(result?.output ?? result);
     if (!imageUrl) throw new Error('IDM-VTON returned no image URL');

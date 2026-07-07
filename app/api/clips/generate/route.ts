@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import { createJob } from '@/lib/jobStore';
 import { runPipeline } from '@/lib/pipeline';
+import { maybePruneStorage } from '@/lib/storageCleanup';
 import type { GeneratePayload } from '@/lib/types';
 
 export async function POST(req: NextRequest) {
@@ -17,6 +18,8 @@ export async function POST(req: NextRequest) {
   if (!shotStyle) {
     return NextResponse.json({ error: 'shotStyle required' }, { status: 400 });
   }
+
+  maybePruneStorage();
 
   const jobId = randomUUID();
   createJob(jobId);

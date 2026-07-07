@@ -70,8 +70,10 @@ function CreatePageInner() {
   const [clipStatus, setClipStatus] = useState<ClipStatusResponse | null>(null);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pollRetrying, setPollRetrying] = useState(false);
   const pollRef = useRef<NodeJS.Timeout | null>(null);
   const pollCount = useRef(0);
+  const pollErrors = useRef(0);
 
   const activeScene = SHOTS.find(s => s.id === selectedScene);
   const filteredScenes = sceneQuery
@@ -100,16 +102,19 @@ function CreatePageInner() {
     } catch {}
   }, [selectedScene, outfit, outfitMode, lyricsConfig, includeLyrics, creativePrompt]);
 
+  const isImageFile = (f: File) =>
+    f.type.startsWith('image/') || /\.(heic|heif)$/i.test(f.name);
+
   // Photo upload
   const handlePhotoDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
-    const files = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('image/'));
+    const files = Array.from(e.dataTransfer.files).filter(isImageFile);
     setPhotoFiles(prev => [...prev, ...files].slice(0, 5));
   }, []);
 
   const handlePhotoInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files) return;
-    const files = Array.from(e.target.files).filter(f => f.type.startsWith('image/'));
+    const files = Array.from(e.target.files).filter(isImageFile);
     setPhotoFiles(prev => [...prev, ...files].slice(0, 5));
   };
 
@@ -156,9 +161,11 @@ function CreatePageInner() {
     return data.url;
   };
 
-  // Polling
+  // Polling — survive transient network errors instead of dying silently
   const startPolling = (id: string) => {
     pollCount.current = 0;
+    pollErrors.current = 0;
+    setPollRetrying(false);
     const poll = async () => {
       pollCount.current++;
       if (pollCount.current > 180) {
@@ -166,13 +173,30 @@ function CreatePageInner() {
         setGenerating(false);
         return;
       }
-      const res = await fetch(`/api/clips/${id}`);
-      const data: ClipStatusResponse = await res.json();
-      setClipStatus(data);
-      if (data.status === 'completed' || data.status === 'preview' || data.status === 'failed') {
-        setGenerating(false);
-        if (data.status === 'failed') setError(data.error_message || 'Generation failed');
-        return;
+      try {
+        const res = await fetch(`/api/clips/${id}`);
+        if (!res.ok) throw new Error(`Status check failed (${res.status})`);
+        const data: ClipStatusResponse = await res.json();
+        pollErrors.current = 0;
+        setPollRetrying(false);
+        setClipStatus(data);
+        if (data.status === 'completed' || data.status === 'preview' || data.status === 'failed') {
+          setGenerating(false);
+          if (data.status === 'failed') setError(data.error_message || 'Generation failed');
+          return;
+        }
+      } catch (err) {
+        pollErrors.current++;
+        setPollRetrying(true);
+        if (pollErrors.current >= 5) {
+          setError(
+            err instanceof Error
+              ? `Lost connection while checking status: ${err.message}`
+              : 'Lost connection while checking status'
+          );
+          setGenerating(false);
+          return;
+        }
       }
       pollRef.current = setTimeout(poll, 5000);
     };
@@ -305,13 +329,20 @@ function CreatePageInner() {
                   <Upload className="mx-auto mb-3 text-gray-400" size={28} />
                   <p className="text-sm font-medium text-gray-700">Drop photos here or click to select</p>
                   <p className="text-xs text-gray-400 mt-1">JPG, PNG, HEIC — max 5 photos</p>
-                  <input id="photo-input" type="file" accept="image/*" multiple className="hidden" onChange={handlePhotoInput} />
+                  <input id="photo-input" type="file" accept="image/*,.heic,.heif" multiple className="hidden" onChange={handlePhotoInput} />
                 </div>
                 {photoFiles.length > 0 && (
                   <div className="flex flex-wrap gap-3">
                     {photoFiles.map((f, i) => (
                       <div key={i} className="relative">
-                        <img src={URL.createObjectURL(f)} alt="" className="w-20 h-20 object-cover rounded-xl" />
+                        {/\.(heic|heif)$/i.test(f.name) ? (
+                          <div className="w-20 h-20 rounded-xl bg-gray-100 flex flex-col items-center justify-center text-gray-400 px-1">
+                            <Upload size={14} />
+                            <span className="text-[8px] mt-1 truncate w-full text-center">HEIC</span>
+                          </div>
+                        ) : (
+                          <img src={URL.createObjectURL(f)} alt="" className="w-20 h-20 object-cover rounded-xl" />
+                        )}
                         <button onClick={() => setPhotoFiles(prev => prev.filter((_, j) => j !== i))} className="absolute -top-1.5 -right-1.5 bg-gray-900 text-white rounded-full w-5 h-5 flex items-center justify-center">
                           <X size={10} />
                         </button>
@@ -382,6 +413,18 @@ function CreatePageInner() {
                       <p className="text-[10px] text-center text-gray-600 truncate">{shot.name}</p>
                     </button>
                   ))}
+                </div>
+
+                <div className="mt-6 pt-5 border-t border-gray-100">
+                  <label className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2 block">Creative prompt (optional)</label>
+                  <textarea
+                    value={creativePrompt}
+                    onChange={e => setCreativePrompt(e.target.value)}
+                    placeholder="Extra direction for the AI — e.g. 'golden hour lighting, moody atmosphere'"
+                    rows={3}
+                    className="w-full px-4 py-3 rounded-xl border border-gray-200 text-sm focus:outline-none focus:border-gray-400 resize-none"
+                  />
+                  <p className="text-xs text-gray-400 mt-2">Shapes both the scene image and motion in your clip.</p>
                 </div>
               </div>
             )}
@@ -518,16 +561,6 @@ function CreatePageInner() {
                   </div>
                 )}
 
-                <div className="mt-6 pt-5 border-t border-gray-100">
-                  <label className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2 block">Creative prompt (optional)</label>
-                  <textarea
-                    value={creativePrompt}
-                    onChange={e => setCreativePrompt(e.target.value)}
-                    placeholder="Extra direction for the AI — e.g. 'golden hour lighting, moody atmosphere'"
-                    rows={3}
-                    className="w-full px-4 py-3 rounded-xl border border-gray-200 text-sm focus:outline-none focus:border-gray-400 resize-none"
-                  />
-                </div>
               </div>
             )}
 
@@ -538,6 +571,9 @@ function CreatePageInner() {
                   <>
                     <div className="w-12 h-12 border-2 border-gray-200 border-t-gray-900 rounded-full animate-spin mx-auto mb-6" />
                     {uploading && <p className="text-sm text-gray-600 mb-2">Uploading assets...</p>}
+                    {pollRetrying && (
+                      <p className="text-xs text-amber-600 mb-2">Connection hiccup — retrying…</p>
+                    )}
                     {clipStatus && (
                       <>
                         <p className="text-sm font-medium text-gray-900 mb-1">

@@ -210,18 +210,30 @@ interface TryOnCall {
 }
 
 /** Resolve the payload's outfit choice into a list of try-on calls. */
-function buildTryOnCalls(payload: GeneratePayload): TryOnCall[] {
+function buildTryOnCalls(payload: GeneratePayload, tryOnProvider: string): TryOnCall[] {
   const mode = payload.outfitMode ?? 'catalog';
   if (mode === 'none') return [];
 
   if (mode === 'photo') {
     if (!payload.outfitPhotoUrl) return [];
-    // A full-body outfit photo carries both garments — transfer top then
-    // bottom from the same reference (try-on applies one slot per call).
-    return (['tops', 'bottoms'] as const).map((category) => ({
-      clothImage: payload.outfitPhotoUrl!,
-      category,
+    const base = {
+      clothImage: payload.outfitPhotoUrl,
       clothPhotoType: 'model' as const,
+    };
+    // Kling v1-5 accepts one combo image (upper+lower) — two identical
+    // full-body refs violate its combo rules. FASHN/IDM-VTON need per-slot calls.
+    if (tryOnProvider === 'kling') {
+      return [{
+        ...base,
+        category: 'tops' as const,
+        clothDescription: 'upper and lower garments from reference photo',
+      }];
+    }
+    return (['tops', 'bottoms'] as const).map((category) => ({
+      ...base,
+      category,
+      clothDescription:
+        category === 'tops' ? 'upper body garment from reference photo' : 'lower body garment from reference photo',
     }));
   }
 
@@ -249,12 +261,11 @@ async function tryOnOutfit(
   sceneImageUrl: string,
   payload: GeneratePayload
 ): Promise<string> {
-  const calls = buildTryOnCalls(payload);
+  const tryOnProvider = getTryOnProvider();
+  const calls = buildTryOnCalls(payload, tryOnProvider.name);
   if (calls.length === 0) return sceneImageUrl;
 
   await updateJob(jobId, { pipeline_step: 'outfit_tryon', progress: 32 });
-
-  const tryOnProvider = getTryOnProvider();
   let current = sceneImageUrl;
   let applied = 0;
 

@@ -32,7 +32,6 @@ export interface GeneratePayload {
   lyricsDifference: boolean;
   creativePrompt?: string;
   customOutfitDescription?: string;
-  outfitTier?: string;
   outfitItemIds?: Record<string, string>;
   /**
    * none    — leave the scene's outfit alone (no try-on)
