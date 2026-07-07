@@ -23,7 +23,7 @@ const BEFORE_AFTER = [
 
 const FAQ = [
   { id: 1, question: 'What do I upload?', answer: 'A clear selfie photo (face forward, good lighting) and a short audio clip — 15–60 seconds works best.' },
-  { id: 2, question: 'How long does generation take?', answer: 'Usually 60–90 seconds. The pipeline runs face swap → scene generation → lip sync → compositing → audio merge.' },
+  { id: 2, question: 'How long does generation take?', answer: 'Usually 60–90 seconds. The pipeline generates a scene image from your photos, animates a lip-synced performance, then re-syncs your original audio for full fidelity.' },
   { id: 3, question: 'What scenes are available?', answer: '101 scenes across urban, music, nature, and vehicle environments. Browse all of them on the Shots page.' },
   { id: 4, question: 'Can I customize the outfit?', answer: 'Yes — the create page has a full outfit picker with 43 tops, 42 bottoms, 40 shoes, and 21 hats.' },
 ];

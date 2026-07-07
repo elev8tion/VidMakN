@@ -14,11 +14,10 @@ export interface Shot {
 export type ClipStatus = 'pending' | 'processing' | 'completed' | 'preview' | 'failed';
 
 export type PipelineStep =
-  | 'face_swap'
+  | 'image_gen'
   | 'video_gen'
   | 'lip_sync'
-  | 'bg_composite'
-  | 'audio_merge'
+  | 'finalize'
   | 'done';
 
 export interface GeneratePayload {

@@ -31,11 +31,10 @@ const STEP_ICONS: Record<Step, React.ReactNode> = {
 };
 
 const PIPELINE_LABELS: Record<string, string> = {
-  face_swap: 'Matching your face',
-  video_gen: 'Generating scene',
+  image_gen: 'Generating scene',
+  video_gen: 'Generating video',
   lip_sync: 'Syncing lips',
-  bg_composite: 'Compositing background',
-  audio_merge: 'Merging audio',
+  finalize: 'Finalizing',
   done: 'Done',
 };
 

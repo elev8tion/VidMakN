@@ -58,7 +58,7 @@ export async function runPipeline(jobId: string, payload: GeneratePayload): Prom
       : scenePrompt;
 
     // ── Step 1: generate scene image ──────────────────────────────────────
-    await updateJob(jobId, { pipeline_step: 'face_swap', progress: 5 });
+    await updateJob(jobId, { pipeline_step: 'image_gen', progress: 5 });
 
     const imageProvider = getImageProvider();
     const imageResult = await imageProvider.generateImage({
@@ -97,7 +97,7 @@ export async function runPipeline(jobId: string, payload: GeneratePayload): Prom
     }
 
     // ── Final step: upload to storage ─────────────────────────────────────
-    await updateJob(jobId, { pipeline_step: 'audio_merge', progress: 88 });
+    await updateJob(jobId, { pipeline_step: 'finalize', progress: 88 });
 
     const videoBuffer = await readFile(finalVideoPath);
     const stored = await uploadBuffer(videoBuffer, `clip_${jobId}.mp4`, 'video/mp4');
