@@ -55,7 +55,19 @@ export async function runPipeline(jobId: string, payload: GeneratePayload): Prom
     // authored scene so its motionPrompt/negativePrompt actually drive
     // generation. Free-text shotStyle still works as a direct description.
     const shot = SHOTS.find((s) => s.id === shotStyle);
-    const scenePrompt = buildScenePrompt(shot, shotStyle, creativePrompt, customOutfitDescription);
+
+    // Try-on needs the body visible in the scene image. Many shot keyword
+    // sets bias toward tight portrait crops, and negative_prompt is
+    // unavailable in img2img mode — so when garments are selected, steer
+    // framing through the positive prompt instead.
+    const wantsFullBody = Boolean(payload.outfitItemIds?.tops || payload.outfitItemIds?.bottoms);
+    const scenePrompt = buildScenePrompt(
+      shot,
+      shotStyle,
+      creativePrompt,
+      customOutfitDescription,
+      wantsFullBody
+    );
     const motionPrompt = shot
       ? [shot.motionPrompt, creativePrompt].filter(Boolean).join('. ')
       : scenePrompt;
@@ -294,12 +306,23 @@ function buildScenePrompt(
   shot: Shot | undefined,
   shotStyle: string,
   creativePrompt?: string,
-  outfitDescription?: string
+  outfitDescription?: string,
+  wantsFullBody = false
 ): string {
-  const sceneDesc = shot
-    ? `${shot.name} — ${shot.keywords.slice(0, 8).join(', ')}`
-    : shotStyle;
+  // Keywords like "portrait" / "intimate" / "close" steer the model toward
+  // face crops — drop them when the frame must show the outfit.
+  const FRAMING_BIAS = /portrait|intimate|close/i;
+  const keywords = wantsFullBody
+    ? (shot?.keywords ?? []).filter((k) => !FRAMING_BIAS.test(k))
+    : shot?.keywords ?? [];
+
+  const sceneDesc = shot ? `${shot.name} — ${keywords.slice(0, 8).join(', ')}` : shotStyle;
   const parts = [`Music video scene: ${sceneDesc}`];
+  if (wantsFullBody) {
+    parts.push(
+      'Wide full-body shot: the subject standing, whole body visible from head to shoes, facing the camera, clothing fully in frame and unobstructed'
+    );
+  }
   if (outfitDescription) parts.push(`Artist outfit: ${outfitDescription}`);
   if (creativePrompt) parts.push(creativePrompt);
   parts.push('Cinematic quality, professional lighting, 4K, vertical format.');
