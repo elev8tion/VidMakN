@@ -21,6 +21,7 @@ import type {
   AspectRatio,
 } from './types';
 import { pollUntil } from './http';
+import { readStoredFile } from './storage';
 
 const API_BASE = 'https://api.eachlabs.ai';
 
@@ -47,7 +48,8 @@ async function predict(model: string, input: Record<string, unknown>): Promise<a
   }
 
   const submitData = await submit.json();
-  const id: string | undefined = submitData?.data?.id ?? submitData?.id;
+  const id: string | undefined =
+    submitData?.data?.id ?? submitData?.id ?? submitData?.predictionID;
   if (!id) throw new Error('EachLab submit returned no prediction id');
 
   return pollUntil<any>({
@@ -86,6 +88,38 @@ function extractUrl(output: any): string | undefined {
     }
   }
   return undefined;
+}
+
+// ── Face swap ───────────────────────────────────────────────────────────────
+
+const FACESWAP_MODEL = process.env.EACHLAB_FACESWAP_MODEL || 'each-faceswap-v1';
+
+/**
+ * EachLab can't fetch our local /api/uploads paths (or any localhost URL) —
+ * inline those as data URIs; public http(s) URLs pass through.
+ */
+async function toEachlabMedia(ref: string): Promise<string> {
+  const uploadMatch = ref.match(/\/api\/uploads\/([a-z0-9-]+)(?:$|\?)/i);
+  if (uploadMatch) {
+    const stored = await readStoredFile(uploadMatch[1]);
+    if (!stored) throw new Error(`Local upload not found for EachLab input: ${ref}`);
+    return `data:${stored.meta.content_type};base64,${stored.buffer.toString('base64')}`;
+  }
+  return ref;
+}
+
+/** Swap `faceImage`'s face onto the person in `targetImage`. Returns a result image URL. */
+export async function swapFace(opts: {
+  faceImage: string;
+  targetImage: string;
+}): Promise<{ imageUrl: string }> {
+  const result = await predict(FACESWAP_MODEL, {
+    source_image: await toEachlabMedia(opts.faceImage),
+    target_image_gif_or_video: await toEachlabMedia(opts.targetImage),
+  });
+  const imageUrl = extractUrl(result?.output ?? result);
+  if (!imageUrl) throw new Error('EachLab face swap returned no image URL');
+  return { imageUrl };
 }
 
 // ── Image role ──────────────────────────────────────────────────────────────

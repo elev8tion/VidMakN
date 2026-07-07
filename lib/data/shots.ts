@@ -1,5 +1,18 @@
 import type { Shot } from '@/lib/types';
 
+/**
+ * Every scene has a pre-authored reference photo (real model, fixed framing)
+ * in the public scene-assets bucket — the same asset the original production
+ * app face-swapped users into. Availability should be checked at runtime
+ * (HEAD request); fall back to generative scenes if missing.
+ */
+const SCENE_ASSETS_BASE =
+  'https://lugfcahmpvajonmzhqcd.supabase.co/storage/v1/object/public/scene-assets';
+
+export function getSceneRefUrl(sceneId: string): string {
+  return `${SCENE_ASSETS_BASE}/refs/${sceneId}.png`;
+}
+
 export const SHOTS: Shot[] = [
   {
     id: 'stlac-21',

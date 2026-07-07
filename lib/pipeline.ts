@@ -15,7 +15,11 @@
  *   ffmpeg     — image→video provider, then plain audio merge (no mouth sync)
  *
  * Steps (kling path):
- *   1.  Generate scene image           (image provider)     0 → 30%
+ *   1.  Scene image                                         0 → 30%
+ *       a. scene-ref: face swap into authored scene photo (EachLab) — used
+ *          when the shot has a ref image, EACHLAB_API_KEY is set, and no
+ *          shoes/hats are selected; SCENE_REF_MODE=off disables it
+ *       b. generative: text-to-image w/ face ref (image provider) — fallback
  *   1b. Virtual try-on of outfit       (Kling try-on)      30 → 35%  (when garments selected)
  *   2.  Avatar video w/ lip sync       (Kling avatar)      35 → 80%
  *   3.  Remux original audio (ffmpeg)                      80 → 88%
@@ -37,6 +41,8 @@ import { downloadFile } from './providers/http';
 import { uploadBuffer, mirrorUrl, readStoredFile } from './providers/storage';
 import { generateAvatarVideo } from './providers/klingAvatar';
 import { applyTryOn } from './providers/klingTryOn';
+import { swapFace } from './providers/eachlab';
+import { getSceneRefUrl } from './data/shots';
 
 const execFileAsync = promisify(execFile);
 
@@ -72,20 +78,43 @@ export async function runPipeline(jobId: string, payload: GeneratePayload): Prom
       ? [shot.motionPrompt, creativePrompt].filter(Boolean).join('. ')
       : scenePrompt;
 
-    // ── Step 1: generate scene image ──────────────────────────────────────
+    // ── Step 1: produce the scene image ───────────────────────────────────
     await updateJob(jobId, { pipeline_step: 'image_gen', progress: 5 });
 
-    const imageProvider = getImageProvider();
-    const imageResult = await imageProvider.generateImage({
-      prompt: scenePrompt,
-      aspectRatio: 'portrait',
-      referenceImageUrls: photoUrls,
-    });
+    // Scene-ref path (preferred): swap the user's face into the authored
+    // scene photo — deterministic framing, and the output matches the
+    // thumbnail the user picked. Requires an authored shot and a face-swap
+    // provider key; skipped when shoes/hats are selected (a fixed photo
+    // can't honor them — the generative prompt can). Any failure falls
+    // through to the generative path.
+    let sceneSourceUrl: string | null = null;
+    const wantsUnswappableItems = Boolean(
+      payload.outfitItemIds?.shoes || payload.outfitItemIds?.hats
+    );
+    if (
+      shot &&
+      !wantsUnswappableItems &&
+      process.env.SCENE_REF_MODE !== 'off' &&
+      process.env.EACHLAB_API_KEY
+    ) {
+      sceneSourceUrl = await faceSwapIntoSceneRef(jobId, shot.id, photoUrls[0]);
+    }
 
-    // Mirror the generated image into our storage so we control the URL.
+    // Generative path (fallback): text-to-image with face reference.
+    if (!sceneSourceUrl) {
+      const imageProvider = getImageProvider();
+      const imageResult = await imageProvider.generateImage({
+        prompt: scenePrompt,
+        aspectRatio: 'portrait',
+        referenceImageUrls: photoUrls,
+      });
+      sceneSourceUrl = imageResult.imageUrl;
+    }
+
+    // Mirror the scene image into our storage so we control the URL.
     // (Provider URLs are public but ephemeral — Kling purges after 30 days.)
     await updateJob(jobId, { pipeline_step: 'video_gen', progress: 25 });
-    const sceneImage = await mirrorUrl(imageResult.imageUrl, `scene_${jobId}.png`, 'image/png');
+    const sceneImage = await mirrorUrl(sceneSourceUrl, `scene_${jobId}.png`, 'image/png');
     await updateJob(jobId, { preview_image_url: sceneImage.url, progress: 30 });
 
     // ── Step 1b: virtual try-on of the selected catalog garments ──────────
@@ -136,6 +165,34 @@ export async function runPipeline(jobId: string, payload: GeneratePayload): Prom
     try {
       await rm(workDir, { recursive: true, force: true });
     } catch {}
+  }
+}
+
+// ── Step 1 (scene-ref path): face swap into the authored scene photo ───────
+
+/**
+ * Swap the user's face into the scene's pre-authored reference photo
+ * (scene-assets/refs/{id}.png — real model, fixed body-visible framing).
+ * Returns the swapped image URL, or null when the ref is missing or the
+ * swap fails — the caller then uses the generative path.
+ */
+async function faceSwapIntoSceneRef(
+  jobId: string,
+  sceneId: string,
+  userPhotoUrl: string
+): Promise<string | null> {
+  const refUrl = getSceneRefUrl(sceneId);
+  try {
+    const head = await fetch(refUrl, { method: 'HEAD' });
+    if (!head.ok) {
+      console.warn(`[sceneref:${jobId}] no ref image for ${sceneId} (${head.status})`);
+      return null;
+    }
+    const { imageUrl } = await swapFace({ faceImage: userPhotoUrl, targetImage: refUrl });
+    return imageUrl;
+  } catch (err: any) {
+    console.warn(`[sceneref:${jobId}] face swap failed, using generative scene:`, err.message);
+    return null;
   }
 }
 
