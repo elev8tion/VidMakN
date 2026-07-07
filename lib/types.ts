@@ -15,6 +15,7 @@ export type ClipStatus = 'pending' | 'processing' | 'completed' | 'preview' | 'f
 
 export type PipelineStep =
   | 'image_gen'
+  | 'outfit_tryon'
   | 'video_gen'
   | 'lip_sync'
   | 'finalize'

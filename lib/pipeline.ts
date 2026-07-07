@@ -15,10 +15,11 @@
  *   ffmpeg     — image→video provider, then plain audio merge (no mouth sync)
  *
  * Steps (kling path):
- *   1. Generate scene image            (image provider)     0 → 30%
- *   2. Avatar video w/ lip sync        (Kling avatar)      30 → 80%
- *   3. Remux original audio (ffmpeg)                       80 → 88%
- *   4. Upload final video to storage                       88 → 100%
+ *   1.  Generate scene image           (image provider)     0 → 30%
+ *   1b. Virtual try-on of outfit       (Kling try-on)      30 → 35%  (when garments selected)
+ *   2.  Avatar video w/ lip sync       (Kling avatar)      35 → 80%
+ *   3.  Remux original audio (ffmpeg)                      80 → 88%
+ *   4.  Upload final video to storage                      88 → 100%
  */
 
 import { execFile } from 'child_process';
@@ -29,11 +30,13 @@ import path from 'path';
 
 import { updateJob } from './jobStore';
 import { SHOTS } from './data/shots';
+import { ALL_ITEMS, type OutfitItem } from './data/outfits';
 import type { GeneratePayload, Shot } from './types';
 import { getImageProvider, getVideoProvider } from './providers';
 import { downloadFile } from './providers/http';
 import { uploadBuffer, mirrorUrl, readStoredFile } from './providers/storage';
 import { generateAvatarVideo } from './providers/klingAvatar';
+import { applyTryOn } from './providers/klingTryOn';
 
 const execFileAsync = promisify(execFile);
 
@@ -73,6 +76,12 @@ export async function runPipeline(jobId: string, payload: GeneratePayload): Prom
     const sceneImage = await mirrorUrl(imageResult.imageUrl, `scene_${jobId}.png`, 'image/png');
     await updateJob(jobId, { preview_image_url: sceneImage.url, progress: 30 });
 
+    // ── Step 1b: virtual try-on of the selected catalog garments ──────────
+    // The outfit description is already in the scene prompt (a good prior);
+    // try-on makes the garments pixel-exact. Non-fatal: on failure the
+    // text-described scene continues through the pipeline unchanged.
+    const dressedSceneUrl = await tryOnOutfit(jobId, sceneImage.url, payload.outfitItemIds);
+
     // Bring the audio local once — both branches need it.
     const audioPath = path.join(workDir, 'audio.mp3');
     await materialize(audioUrl, audioPath);
@@ -82,13 +91,13 @@ export async function runPipeline(jobId: string, payload: GeneratePayload): Prom
 
     if (lipsyncProvider === 'kling' && (await canUseKlingAvatar(audioPath))) {
       // ── Steps 2–3 (kling): avatar video + lip sync in one call ──────────
-      finalVideoPath = await klingAvatarBranch(jobId, workDir, sceneImage.url, audioPath, motionPrompt);
+      finalVideoPath = await klingAvatarBranch(jobId, workDir, dressedSceneUrl, audioPath, motionPrompt);
     } else {
       // ── Steps 2–4 (legacy): i2v provider, then LatentSync or ffmpeg ─────
       finalVideoPath = await videoThenLipsyncBranch(
         jobId,
         workDir,
-        sceneImage.url,
+        dressedSceneUrl,
         audioPath,
         motionPrompt,
         shot?.negativePrompt,
@@ -115,6 +124,51 @@ export async function runPipeline(jobId: string, payload: GeneratePayload): Prom
     try {
       await rm(workDir, { recursive: true, force: true });
     } catch {}
+  }
+}
+
+// ── Step 1b: virtual try-on ─────────────────────────────────────────────────
+
+/**
+ * Dress the scene image with the user's selected catalog garments via Kling
+ * virtual try-on. Only tops/bottoms are supported by the API (upper/lower/
+ * dress) — shoes and hats stay in the scene prompt as text. Chains one call
+ * per garment; the result is mirrored to our storage and becomes the new
+ * preview image. Any failure falls back to the original scene image.
+ */
+async function tryOnOutfit(
+  jobId: string,
+  sceneImageUrl: string,
+  outfitItemIds?: Record<string, string>
+): Promise<string> {
+  const garments = (['tops', 'bottoms'] as const)
+    .map((cat) => {
+      const id = outfitItemIds?.[cat];
+      return id ? ALL_ITEMS.find((i) => i.category === cat && i.id === id) : undefined;
+    })
+    .filter((i): i is OutfitItem => Boolean(i));
+
+  if (garments.length === 0) return sceneImageUrl;
+
+  await updateJob(jobId, { pipeline_step: 'outfit_tryon', progress: 32 });
+
+  try {
+    let current = sceneImageUrl;
+    for (const garment of garments) {
+      const { imageUrl } = await applyTryOn({
+        humanImage: current,
+        clothImage: garment.imageUrl,
+      });
+      current = imageUrl;
+    }
+
+    // Mirror into our storage — Kling result URLs are ephemeral.
+    const dressed = await mirrorUrl(current, `scene_dressed_${jobId}.png`, 'image/png');
+    await updateJob(jobId, { preview_image_url: dressed.url });
+    return dressed.url;
+  } catch (err: any) {
+    console.warn(`[tryon:${jobId}] try-on failed, continuing with prompt-described outfit:`, err.message);
+    return sceneImageUrl;
   }
 }
 

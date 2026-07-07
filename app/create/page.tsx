@@ -20,7 +20,13 @@ const NAV_ITEMS = [
 ];
 
 type Step = 'photos' | 'audio' | 'scene' | 'outfit' | 'lyrics' | 'generate';
-const STEPS: Step[] = ['photos', 'audio', 'scene', 'outfit', 'lyrics', 'generate'];
+
+// Lyrics burn-in isn't wired into the pipeline yet (no text input, no font
+// files) — keep the step hidden until the feature actually ships.
+const LYRICS_ENABLED = process.env.NEXT_PUBLIC_ENABLE_LYRICS === 'true';
+const STEPS: Step[] = LYRICS_ENABLED
+  ? ['photos', 'audio', 'scene', 'outfit', 'lyrics', 'generate']
+  : ['photos', 'audio', 'scene', 'outfit', 'generate'];
 const STEP_LABELS: Record<Step, string> = {
   photos: 'Photos', audio: 'Audio', scene: 'Scene',
   outfit: 'Outfit', lyrics: 'Lyrics', generate: 'Generate',
@@ -32,6 +38,7 @@ const STEP_ICONS: Record<Step, React.ReactNode> = {
 
 const PIPELINE_LABELS: Record<string, string> = {
   image_gen: 'Generating scene',
+  outfit_tryon: 'Fitting your outfit',
   video_gen: 'Generating video',
   lip_sync: 'Syncing lips',
   finalize: 'Finalizing',
@@ -78,7 +85,7 @@ function CreatePageInner() {
         if (d.selectedScene) setSelectedScene(d.selectedScene);
         if (d.outfit) setOutfit(d.outfit);
         if (d.lyricsConfig) setLyricsConfig(d.lyricsConfig);
-        if (d.includeLyrics !== undefined) setIncludeLyrics(d.includeLyrics);
+        if (LYRICS_ENABLED && d.includeLyrics !== undefined) setIncludeLyrics(d.includeLyrics);
         if (d.creativePrompt) setCreativePrompt(d.creativePrompt);
       }
     } catch {}
@@ -186,13 +193,14 @@ function CreatePageInner() {
           photoUrls: uploadedPhotos,
           audioUrl: uploadedAudio,
           shotStyle: selectedScene,
-          includeLyrics,
+          includeLyrics: LYRICS_ENABLED && includeLyrics,
           lyricsFont: lyricsConfig.font,
           lyricsCase: lyricsConfig.case,
           lyricsPosition: lyricsConfig.position,
           lyricsDifference: lyricsConfig.difference,
           creativePrompt: creativePrompt || undefined,
           customOutfitDescription: outfitDesc || undefined,
+          outfitItemIds: Object.keys(outfit).length ? outfit : undefined,
         }),
       });
       const data = await res.json();
@@ -218,8 +226,10 @@ function CreatePageInner() {
 
   const currentIdx = STEPS.indexOf(step);
 
+  const isLastConfigStep = STEPS[currentIdx + 1] === 'generate';
+
   const goNext = () => {
-    if (step === 'lyrics') { handleGenerate(); return; }
+    if (isLastConfigStep) { handleGenerate(); return; }
     const next = STEPS[currentIdx + 1];
     if (next) setStep(next);
   };
@@ -534,7 +544,7 @@ function CreatePageInner() {
                   disabled={!canProceed[step]}
                   className="flex items-center gap-1.5 bg-gray-900 text-white text-sm font-medium px-5 py-2.5 rounded-full disabled:opacity-40 disabled:cursor-not-allowed hover:bg-gray-700 transition-colors"
                 >
-                  {step === 'lyrics' ? (
+                  {isLastConfigStep ? (
                     <><Sparkles size={14} /> Generate</>
                   ) : (
                     <>Next <ChevronRight size={16} /></>
