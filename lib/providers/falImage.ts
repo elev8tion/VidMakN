@@ -1,22 +1,24 @@
 /**
  * fal.ai image generation provider.
  *
- * Uses the queued API (queue.fal.run) for reliability:
- *   1. POST {model}/requests  → submit, get request_id
- *   2. GET  {request_id}/status → IN_QUEUE | IN_PROGRESS | COMPLETED
- *   3. GET  {request_id}        → result body, images[0].url
+ * Uses the synchronous API (fal.run) — one POST, response comes back with
+ * the finished image already. (The queue-based flow at queue.fal.run is
+ * documented but its result-fetch endpoint 404s for this model/account as
+ * of 2026-07 — POST {model}/requests submits and GET .../requests/{id}
+ * status polls fine, but GET response_url for the final result reliably
+ * 404s with a mismatched path, even immediately after submit. fal.run's
+ * synchronous endpoint sidesteps that entirely.)
  *
  * Reference-image support: when referenceImageUrls are provided, switches to the
  * image-to-image variant of the configured model and includes the first URL as
  * the `image_url` field — keeps the subject's face consistent.
  *
- * Docs: https://fal.ai/docs/documentation/model-apis/inference/queue
+ * Docs: https://fal.ai/docs/documentation/model-apis/inference/sync
  */
 
 import type { ImageGenInput, ImageGenProvider, ImageGenResult, AspectRatio } from './types';
-import { pollUntil } from './http';
 
-const QUEUE_BASE = 'https://queue.fal.run';
+const SYNC_BASE = 'https://fal.run';
 const AUTH = `Key ${process.env.FAL_KEY}`;
 
 // fal has no "9:16" preset — uses explicit W×H.
@@ -58,7 +60,7 @@ export class FalImageProvider implements ImageGenProvider {
       body.strength = 0.6; // balance reference fidelity vs prompt control
     }
 
-    const submit = await fetch(`${QUEUE_BASE}/${model}/requests`, {
+    const res = await fetch(`${SYNC_BASE}/${model}`, {
       method: 'POST',
       headers: {
         Authorization: AUTH,
@@ -67,39 +69,14 @@ export class FalImageProvider implements ImageGenProvider {
       body: JSON.stringify(body),
     });
 
-    if (!submit.ok) {
-      throw new Error(`fal submit failed (${submit.status}): ${await submit.text()}`);
+    if (!res.ok) {
+      throw new Error(`fal request failed (${res.status}): ${await res.text()}`);
     }
 
-    const submitData = await submit.json();
-    const responseUrl: string | undefined = submitData?.response_url;
-    const statusUrl: string | undefined = submitData?.status_url;
-    if (!responseUrl || !statusUrl) {
-      throw new Error('fal submit returned no status/response URLs');
-    }
-
-    // Poll status until COMPLETED.
-    await pollUntil({
-      fn: async () => {
-        const s = await fetch(statusUrl, { headers: { Authorization: AUTH } });
-        if (!s.ok) throw new Error(`fal status failed (${s.status})`);
-        const data = await s.json();
-        const status: string = data?.status;
-        return { done: status === 'COMPLETED', value: undefined };
-      },
-      intervalMs: 3000,
-      timeoutMs: 180_000, // 3 min — FLUX dev is usually <60s
-    });
-
-    // Fetch the result.
-    const result = await fetch(responseUrl, { headers: { Authorization: AUTH } });
-    if (!result.ok) {
-      throw new Error(`fal result fetch failed (${result.status})`);
-    }
-    const resultData = await result.json();
+    const resultData = await res.json();
     const imageUrl: string | undefined = resultData?.images?.[0]?.url;
     if (!imageUrl) {
-      throw new Error('fal returned no image URL');
+      throw new Error(`fal returned no image URL: ${JSON.stringify(resultData)}`);
     }
 
     return { imageUrl };

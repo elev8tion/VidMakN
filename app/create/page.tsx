@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { Home, Clapperboard, Wand2, Upload, X, Check, ChevronLeft, ChevronRight, Search, Music, Shirt, Type, Sparkles, Download } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import { FloatingNav } from '@/components/FloatingNav';
+import { CreditsBadge } from '@/components/CreditsBadge';
 import { SHOTS } from '@/lib/data/shots';
 import { ALL_ITEMS, buildOutfitDescription, OUTFIT_PRESETS, getOutfitThumbnailUrl } from '@/lib/data/outfits';
 import { LYRICS_FONTS, DEFAULT_LYRICS_CONFIG, applyLyricsCase } from '@/lib/data/lyrics';
@@ -239,7 +240,12 @@ function CreatePageInner() {
       <FloatingNav
         items={NAV_ITEMS}
         logo={<Link href="/" className="font-semibold text-sm text-gray-900">VidMakN</Link>}
-        cta={<Link href="/shots" className="text-sm text-gray-500 hover:text-gray-900 transition-colors">Browse scenes</Link>}
+        cta={
+          <span className="flex items-center gap-3">
+            <CreditsBadge />
+            <Link href="/shots" className="text-sm text-gray-500 hover:text-gray-900 transition-colors">Browse scenes</Link>
+          </span>
+        }
       />
 
       <div className="pt-24 pb-16 px-4 max-w-6xl mx-auto">

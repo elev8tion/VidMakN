@@ -33,12 +33,20 @@ export interface ImageGenProvider {
 // ── Video generation ────────────────────────────────────────────────────────
 
 export interface VideoGenInput {
-  /** Driving frame — the generated scene image. */
+  /**
+   * Driving frame — the generated scene image. May be a public URL, a local
+   * read-back path (/api/uploads/{id}), or raw base64; providers that accept
+   * inline data (Kling) coerce local paths to base64 themselves.
+   */
   imageUrl: string;
   prompt: string;
   durationSeconds?: number;
   aspectRatio?: string;
   negativePrompt?: string;
+  /** Optional end-frame image — same accepted forms as imageUrl. Enables smooth clip-to-clip transitions. */
+  imageTailUrl?: string;
+  /** Multi-shot storyboard (up to 6 shots, v3 models). When set, overrides `prompt` per shot. */
+  shots?: Array<{ prompt: string; durationSeconds: number }>;
 }
 
 export interface VideoGenResult {

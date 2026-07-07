@@ -11,6 +11,9 @@ build/
 # Job store — runtime state, one JSON per job
 .jobs/
 
+# Local file storage — uploaded photos/audio + generated clips
+.uploads/
+
 # Environment — never commit secrets
 .env.local
 .env.*.local
@@ -40,6 +43,15 @@ tools/Easy-Wav2Lip/checkpoints/
 tools/LatentSync/temp/
 tools/LatentSync/output/
 
+
+# docgraph generated artifacts (kling-api-docs) — reproducible from the
+# vendored source .md files; don't commit the cache/graph/extract output.
+kling-api-docs/source/graphify-out/
+kling-api-docs/graph.json
+kling-api-docs/graph.html
+kling-api-docs/EXTRACTION_SUMMARY.json
+kling-api-docs/.docgraph_extract.json
+kling-api-docs/GRAPH_REPORT.md
 
 # Logs
 *.log

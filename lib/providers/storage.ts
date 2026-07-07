@@ -1,13 +1,17 @@
 /**
- * Storage adapter — uploads files to NoCodeBackend and returns the read-back URL.
+ * Storage adapter — writes files to local disk and returns the read-back URL.
  *
- * Extracted from the inline NCB upload logic that was duplicated in the pipeline.
- * Swap to S3/R2 by editing this one file.
+ * NCB was dropped: its generic table API hard-caps request bodies around
+ * ~100KB, far below real photo/audio file sizes. Local disk works for dev
+ * and single-instance deploys; swap to S3/R2/Vercel Blob by editing this
+ * one file (same pattern as .jobs/ in lib/jobStore.ts).
  */
 
-const NCB_API = process.env.NCB_API_URL!;
-const NCB_INSTANCE = process.env.NCB_INSTANCE!;
-const NCB_SECRET_KEY = process.env.NCB_SECRET_KEY!;
+import { randomUUID } from 'crypto';
+import { mkdir, readFile, writeFile } from 'fs/promises';
+import { join } from 'path';
+
+const UPLOADS_DIR = join(process.cwd(), '.uploads');
 
 export interface StoredFile {
   id: string;
@@ -15,39 +19,50 @@ export interface StoredFile {
   url: string;
 }
 
-/** Upload a Buffer to NCB. Returns the `/api/uploads/{id}` path. */
+interface UploadMeta {
+  filename: string;
+  content_type: string;
+}
+
+function safeId(id: string): string {
+  return id.replace(/[^a-z0-9-]/gi, '');
+}
+
+async function ensureDir(): Promise<void> {
+  await mkdir(UPLOADS_DIR, { recursive: true });
+}
+
+/** Write a Buffer to local disk. Returns the `/api/uploads/{id}` path. */
 export async function uploadBuffer(
   buffer: Buffer,
   filename: string,
   mimetype: string
 ): Promise<StoredFile> {
-  const base64 = buffer.toString('base64');
-
-  const res = await fetch(`${NCB_API}/create/uploads?Instance=${NCB_INSTANCE}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-secret-key': NCB_SECRET_KEY,
-    },
-    body: JSON.stringify({
-      file: base64,
-      filename,
-      mimetype,
-    }),
-  });
-
-  if (!res.ok) {
-    throw new Error(`NCB upload failed (${res.status}): ${await res.text()}`);
-  }
-
-  const data = await res.json();
-  const id = data?.id ?? data?.data?.id;
-  if (!id) throw new Error('NCB upload returned no id');
-
+  await ensureDir();
+  const id = randomUUID();
+  const meta: UploadMeta = { filename, content_type: mimetype };
+  await writeFile(join(UPLOADS_DIR, `${id}.bin`), buffer);
+  await writeFile(join(UPLOADS_DIR, `${id}.json`), JSON.stringify(meta));
   return { id, url: `/api/uploads/${id}` };
 }
 
-/** Fetch a URL, then upload the bytes. Useful when a provider returns a hosted URL we want to mirror. */
+/** Read back a stored file's bytes + metadata by id. */
+export async function readStoredFile(
+  id: string
+): Promise<{ buffer: Buffer; meta: UploadMeta } | null> {
+  const safe = safeId(id);
+  try {
+    const [buffer, metaRaw] = await Promise.all([
+      readFile(join(UPLOADS_DIR, `${safe}.bin`)),
+      readFile(join(UPLOADS_DIR, `${safe}.json`), 'utf-8'),
+    ]);
+    return { buffer, meta: JSON.parse(metaRaw) };
+  } catch {
+    return null;
+  }
+}
+
+/** Fetch a URL, then store the bytes. Useful when a provider returns a hosted URL we want to mirror. */
 export async function mirrorUrl(
   sourceUrl: string,
   filename: string,

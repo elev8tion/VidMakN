@@ -4,35 +4,58 @@
  * Provider-agnostic: image/video gen go through the provider interfaces,
  * selected at runtime by IMAGE_PROVIDER / VIDEO_PROVIDER env vars.
  *
- * Steps:
- *   1. Generate scene image            (image provider)   0 → 30%
- *   2. Generate video from that image  (video provider)   30 → 68%
- *   3. Download raw video + audio                          68 → 72%
- *   4. Lip sync via LatentSync (Python)                    72 → 88%
- *      ↳ falls back to ffmpeg audio merge if LatentSync unavailable
- *   5. Upload final video to storage                       88 → 100%
+ * Lip-sync routing (LIPSYNC_PROVIDER env, default "kling"):
+ *
+ *   kling      — Kling Avatar API: scene image + audio → lip-synced video in
+ *                ONE server-side call (collapses video-gen + lip-sync; no
+ *                Python env needed). Original audio is then remuxed over the
+ *                result for full fidelity.
+ *   latentsync — legacy path: image→video provider, then local LatentSync
+ *                subprocess (falls back to ffmpeg merge on failure)
+ *   ffmpeg     — image→video provider, then plain audio merge (no mouth sync)
+ *
+ * Steps (kling path):
+ *   1. Generate scene image            (image provider)     0 → 30%
+ *   2. Avatar video w/ lip sync        (Kling avatar)      30 → 80%
+ *   3. Remux original audio (ffmpeg)                       80 → 88%
+ *   4. Upload final video to storage                       88 → 100%
  */
 
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { mkdtemp, readFile, rm } from 'fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
 
 import { updateJob } from './jobStore';
-import type { GeneratePayload } from './types';
+import { SHOTS } from './data/shots';
+import type { GeneratePayload, Shot } from './types';
 import { getImageProvider, getVideoProvider } from './providers';
 import { downloadFile } from './providers/http';
-import { uploadBuffer, mirrorUrl } from './providers/storage';
+import { uploadBuffer, mirrorUrl, readStoredFile } from './providers/storage';
+import { generateAvatarVideo } from './providers/klingAvatar';
 
 const execFileAsync = promisify(execFile);
+
+const FFMPEG = process.env.FFMPEG_PATH || '/opt/homebrew/bin/ffmpeg';
+
+// Kling avatar limits: audio ≤5MB, 2–300s.
+const AVATAR_MAX_AUDIO_BYTES = 5 * 1024 * 1024;
 
 export async function runPipeline(jobId: string, payload: GeneratePayload): Promise<void> {
   const workDir = await mkdtemp(path.join(tmpdir(), `ve-${jobId}-`));
 
   try {
     const { photoUrls, audioUrl, shotStyle, creativePrompt, customOutfitDescription } = payload;
-    const scenePrompt = buildScenePrompt(shotStyle, creativePrompt, customOutfitDescription);
+
+    // The client sends the scene ID (e.g. "stlac-21") — resolve it to the
+    // authored scene so its motionPrompt/negativePrompt actually drive
+    // generation. Free-text shotStyle still works as a direct description.
+    const shot = SHOTS.find((s) => s.id === shotStyle);
+    const scenePrompt = buildScenePrompt(shot, shotStyle, creativePrompt, customOutfitDescription);
+    const motionPrompt = shot
+      ? [shot.motionPrompt, creativePrompt].filter(Boolean).join('. ')
+      : scenePrompt;
 
     // ── Step 1: generate scene image ──────────────────────────────────────
     await updateJob(jobId, { pipeline_step: 'face_swap', progress: 5 });
@@ -45,57 +68,35 @@ export async function runPipeline(jobId: string, payload: GeneratePayload): Prom
     });
 
     // Mirror the generated image into our storage so we control the URL.
-    // (fal/Kling URLs are public but ephemeral; NCB gives a stable read-back path.)
+    // (Provider URLs are public but ephemeral — Kling purges after 30 days.)
     await updateJob(jobId, { pipeline_step: 'video_gen', progress: 25 });
     const sceneImage = await mirrorUrl(imageResult.imageUrl, `scene_${jobId}.png`, 'image/png');
     await updateJob(jobId, { preview_image_url: sceneImage.url, progress: 30 });
 
-    // ── Step 2: generate video from the scene image ───────────────────────
-    const videoProvider = getVideoProvider();
-    const videoResult = await videoProvider.generateVideo({
-      imageUrl: sceneImage.url,
-      prompt: scenePrompt,
-      durationSeconds: 8,
-      aspectRatio: '9:16',
-    });
-
-    await updateJob(jobId, { pipeline_step: 'lip_sync', progress: 68 });
-
-    // ── Step 3: download raw video + audio locally ────────────────────────
-    const rawVideoPath = path.join(workDir, 'raw_video.mp4');
+    // Bring the audio local once — both branches need it.
     const audioPath = path.join(workDir, 'audio.mp3');
-    await Promise.all([
-      downloadFile(videoResult.videoUrl, rawVideoPath),
-      downloadFile(audioUrl, audioPath),
-    ]);
+    await materialize(audioUrl, audioPath);
 
-    await updateJob(jobId, { progress: 72 });
+    const lipsyncProvider = process.env.LIPSYNC_PROVIDER || 'kling';
+    let finalVideoPath: string;
 
-    // ── Step 4: lip sync via LatentSync (Python subprocess) ───────────────
-    const syncedVideoPath = path.join(workDir, 'synced.mp4');
-    const lipsyncScript = path.join(process.cwd(), 'tools', 'latentsync.py');
-
-    let finalVideoPath = syncedVideoPath;
-    try {
-      const { stdout } = await execFileAsync('python3', [
-        lipsyncScript,
-        '--video', rawVideoPath,
-        '--audio', audioPath,
-        '--output', syncedVideoPath,
-        '--guidance-scale', '2.0',
-        '--inference-steps', '20',
-      ], { timeout: 1_800_000 }); // 30 min — LatentSync is slower but higher quality
-
-      const lipsyncResult = JSON.parse(stdout.trim());
-      if (!lipsyncResult.success) throw new Error(lipsyncResult.error);
-      finalVideoPath = lipsyncResult.output || syncedVideoPath;
-    } catch (e: any) {
-      // Fall back to ffmpeg audio merge if LatentSync isn't set up or fails.
-      console.warn('[lipsync] LatentSync failed, falling back to ffmpeg:', e.message);
-      await ffmpegAudioMerge(rawVideoPath, audioPath, syncedVideoPath);
+    if (lipsyncProvider === 'kling' && (await canUseKlingAvatar(audioPath))) {
+      // ── Steps 2–3 (kling): avatar video + lip sync in one call ──────────
+      finalVideoPath = await klingAvatarBranch(jobId, workDir, sceneImage.url, audioPath, motionPrompt);
+    } else {
+      // ── Steps 2–4 (legacy): i2v provider, then LatentSync or ffmpeg ─────
+      finalVideoPath = await videoThenLipsyncBranch(
+        jobId,
+        workDir,
+        sceneImage.url,
+        audioPath,
+        motionPrompt,
+        shot?.negativePrompt,
+        lipsyncProvider
+      );
     }
 
-    // ── Step 5: upload final video to storage ─────────────────────────────
+    // ── Final step: upload to storage ─────────────────────────────────────
     await updateJob(jobId, { pipeline_step: 'audio_merge', progress: 88 });
 
     const videoBuffer = await readFile(finalVideoPath);
@@ -117,14 +118,134 @@ export async function runPipeline(jobId: string, payload: GeneratePayload): Prom
   }
 }
 
+// ── Branch: Kling Avatar (video gen + lip sync in one server-side call) ─────
+
+async function klingAvatarBranch(
+  jobId: string,
+  workDir: string,
+  sceneImageUrl: string,
+  audioPath: string,
+  motionPrompt: string
+): Promise<string> {
+  await updateJob(jobId, { pipeline_step: 'lip_sync', progress: 35 });
+
+  const avatar = await generateAvatarVideo({
+    imageUrl: sceneImageUrl,
+    audioUrl: (await readFile(audioPath)).toString('base64'),
+    prompt: `${motionPrompt}. The subject sings along to the music with natural expression and movement.`,
+  });
+
+  await updateJob(jobId, { progress: 78 });
+
+  const avatarVideoPath = path.join(workDir, 'avatar_video.mp4');
+  await downloadFile(avatar.videoUrl, avatarVideoPath);
+
+  // Remux the ORIGINAL audio over the avatar video: lip movement is already
+  // synced to this exact track, and the source file beats any re-encode.
+  const finalPath = path.join(workDir, 'final.mp4');
+  await ffmpegAudioMerge(avatarVideoPath, audioPath, finalPath);
+  return finalPath;
+}
+
+/** Avatar API caps: audio ≤5MB. Fall back to the legacy branch when exceeded. */
+async function canUseKlingAvatar(audioPath: string): Promise<boolean> {
+  try {
+    const s = await stat(audioPath);
+    if (s.size > AVATAR_MAX_AUDIO_BYTES) {
+      console.warn('[lipsync] audio exceeds Kling avatar 5MB cap — using legacy branch');
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ── Branch: legacy i2v + LatentSync/ffmpeg ──────────────────────────────────
+
+async function videoThenLipsyncBranch(
+  jobId: string,
+  workDir: string,
+  sceneImageUrl: string,
+  audioPath: string,
+  motionPrompt: string,
+  negativePrompt: string | undefined,
+  lipsyncProvider: string
+): Promise<string> {
+  // Kling accepts base64 (the provider coerces local paths itself), but other
+  // providers fetch the URL — keep it absolute for them.
+  const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || '';
+  const imageUrl =
+    process.env.VIDEO_PROVIDER === 'eachlab' ? `${baseUrl}${sceneImageUrl}` : sceneImageUrl;
+
+  const videoProvider = getVideoProvider();
+  const videoResult = await videoProvider.generateVideo({
+    imageUrl,
+    prompt: motionPrompt,
+    negativePrompt: negativePrompt || undefined,
+    durationSeconds: 5, // current Kling models accept 3–15s
+    aspectRatio: '9:16',
+  });
+
+  await updateJob(jobId, { pipeline_step: 'lip_sync', progress: 68 });
+
+  const rawVideoPath = path.join(workDir, 'raw_video.mp4');
+  await downloadFile(videoResult.videoUrl, rawVideoPath);
+  await updateJob(jobId, { progress: 72 });
+
+  const syncedVideoPath = path.join(workDir, 'synced.mp4');
+
+  if (lipsyncProvider === 'latentsync') {
+    const lipsyncScript = path.join(process.cwd(), 'tools', 'latentsync.py');
+    try {
+      const { stdout } = await execFileAsync(
+        'python3',
+        [
+          lipsyncScript,
+          '--video', rawVideoPath,
+          '--audio', audioPath,
+          '--output', syncedVideoPath,
+          '--guidance-scale', '2.0',
+          '--inference-steps', '20',
+        ],
+        { timeout: 1_800_000 } // 30 min — LatentSync is slower but higher quality
+      );
+      const lipsyncResult = JSON.parse(stdout.trim());
+      if (!lipsyncResult.success) throw new Error(lipsyncResult.error);
+      return lipsyncResult.output || syncedVideoPath;
+    } catch (e: any) {
+      console.warn('[lipsync] LatentSync failed, falling back to ffmpeg:', e.message);
+    }
+  }
+
+  await ffmpegAudioMerge(rawVideoPath, audioPath, syncedVideoPath);
+  return syncedVideoPath;
+}
+
 // ── Helpers ────────────────────────────────────────────────────────────────
 
+/** Bring a URL or local /api/uploads path (relative or absolute) to a file on disk. */
+async function materialize(urlOrPath: string, dest: string): Promise<void> {
+  const uploadMatch = urlOrPath.match(/\/api\/uploads\/([a-z0-9-]+)(?:$|\?)/i);
+  if (uploadMatch) {
+    const stored = await readStoredFile(uploadMatch[1]);
+    if (!stored) throw new Error(`Stored file not found: ${urlOrPath}`);
+    await writeFile(dest, stored.buffer);
+    return;
+  }
+  await downloadFile(urlOrPath, dest);
+}
+
 function buildScenePrompt(
+  shot: Shot | undefined,
   shotStyle: string,
   creativePrompt?: string,
   outfitDescription?: string
 ): string {
-  const parts = [`Music video scene: ${shotStyle}`];
+  const sceneDesc = shot
+    ? `${shot.name} — ${shot.keywords.slice(0, 8).join(', ')}`
+    : shotStyle;
+  const parts = [`Music video scene: ${sceneDesc}`];
   if (outfitDescription) parts.push(`Artist outfit: ${outfitDescription}`);
   if (creativePrompt) parts.push(creativePrompt);
   parts.push('Cinematic quality, professional lighting, 4K, vertical format.');
@@ -136,13 +257,19 @@ async function ffmpegAudioMerge(
   audioPath: string,
   outputPath: string
 ): Promise<void> {
-  await execFileAsync('/opt/homebrew/bin/ffmpeg', [
-    '-y',
-    '-i', videoPath,
-    '-i', audioPath,
-    '-c:v', 'copy',
-    '-c:a', 'aac',
-    '-shortest',
-    outputPath,
-  ], { timeout: 120_000 });
+  await execFileAsync(
+    FFMPEG,
+    [
+      '-y',
+      '-i', videoPath,
+      '-i', audioPath,
+      '-map', '0:v:0',
+      '-map', '1:a:0',
+      '-c:v', 'copy',
+      '-c:a', 'aac',
+      '-shortest',
+      outputPath,
+    ],
+    { timeout: 120_000 }
+  );
 }
